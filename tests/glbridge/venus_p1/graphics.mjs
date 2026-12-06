@@ -1,4 +1,4 @@
-import { hostImageCopy } from "./host-image-copy.mjs";
+import { hostImageCopy, venusHostImageCopy } from "./host-image-copy.mjs";
 
 const FULLSCREEN = `
     @vertex fn vs(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
@@ -496,4 +496,5 @@ export const cases = {
     "graphics.sample-rate-shading": sampleRateShading,
     "graphics.texel-buffers": texelBuffers,
     "graphics.host-image-copy": hostImageCopy,
+    "graphics.host-image-copy-venus": venusHostImageCopy,
 };

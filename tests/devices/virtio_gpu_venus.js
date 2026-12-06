@@ -432,6 +432,29 @@ console.log("PASS: the instance and physical device queries");
 }
 console.log("PASS: per-device opt-in for VK_KHR_vulkan_memory_model");
 
+// P1 address-space and descriptor opt-ins must leave the default device intact.
+{
+    const query = () => call("vkGetPhysicalDeviceProperties2", { physicalDevice: PHYSICAL_DEVICE,
+        pProperties: { sType: 1000059001 } }).pProperties.properties.limits;
+    const tuple = limits => [limits.maxBoundDescriptorSets, limits.maxPerStageDescriptorUniformBuffers,
+        limits.maxPerStageDescriptorStorageBuffers, limits.maxPushConstantsSize];
+    assert.deepEqual(tuple(query()), [4, 14, 8, 128]);
+    gpu.venus.vk.experimental_descriptors = true;
+    assert.deepEqual(tuple(query()), [7, 15, 8, 256]);
+    gpu.venus.vk.experimental_descriptors = false;
+    assert.deepEqual(tuple(query()), [4, 14, 8, 128]);
+    const feature = () => call("vkGetPhysicalDeviceFeatures2", { physicalDevice: PHYSICAL_DEVICE,
+        pFeatures: { sType: 1000059000, pNext: { sType: 1000257000 } } }).pFeatures.pNext;
+    assert.equal(feature().bufferDeviceAddress, 0);
+    gpu.venus.vk.experimental_address = true;
+    const exposed = feature();
+    assert.deepEqual([exposed.bufferDeviceAddress, exposed.bufferDeviceAddressCaptureReplay, exposed.bufferDeviceAddressMultiDevice], [1, 0, 0]);
+    const state = gpu.venus.vk.get_state();
+    gpu.venus.vk.experimental_address = false;
+    assert.throws(() => gpu.venus.vk.set_state(state, []), /experimental device profile/);
+}
+console.log("PASS: experimental descriptor limits and buffer addresses are isolated");
+
 // A command the model does not do yet: an error, the ring goes on
 reply = call("vkGetPhysicalDeviceCalibrateableTimeDomainsKHR", { physicalDevice: PHYSICAL_DEVICE, pTimeDomainCount: 0, pTimeDomains: null });
 assert.equal(reply.ret, -8, "VK_ERROR_FEATURE_NOT_PRESENT");

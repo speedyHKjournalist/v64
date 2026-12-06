@@ -69,6 +69,8 @@ export const STYPE = {
     VULKAN_1_2_FEATURES: 51,
     VULKAN_MEMORY_MODEL_FEATURES: 1000211000,
     VULKAN_1_2_PROPERTIES: 52,
+    VULKAN_1_4_FEATURES: 55,
+    VULKAN_1_4_PROPERTIES: 56,
     ID_PROPERTIES: 1000071004,
     SUBGROUP_PROPERTIES: 1000094000,
     POINT_CLIPPING_PROPERTIES: 1000117000,
@@ -81,6 +83,7 @@ export const STYPE = {
     QUEUE_FAMILY_PROPERTIES_2: 1000059005,
     MEMORY_PROPERTIES_2: 1000059006,
     FORMAT_PROPERTIES_2: 1000059002,
+    FORMAT_PROPERTIES_3: 1000360000,
     IMAGE_FORMAT_PROPERTIES_2: 1000059003,
     EXTERNAL_IMAGE_FORMAT_PROPERTIES: 1000071001,
     PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO: 1000071000,
@@ -220,7 +223,7 @@ const LIMITS = {
 };
 
 /** @return {!Object} VkPhysicalDeviceProperties */
-export function properties()
+export function properties(expanded_descriptors = false)
 {
     return {
         apiVersion: VK_API_VERSION,
@@ -230,7 +233,7 @@ export function properties()
         deviceType: PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU,
         deviceName: DEVICE_NAME,
         pipelineCacheUUID: PIPELINE_CACHE_UUID,
-        limits: LIMITS,
+        limits: expanded_descriptors ? { ...LIMITS, maxBoundDescriptorSets: 7, maxPerStageDescriptorUniformBuffers: 15, maxPushConstantsSize: 256 } : LIMITS,
         sparseProperties: {},
     };
 }
@@ -320,9 +323,9 @@ export function features2(out)
 }
 
 /** @param {!Object} out VkPhysicalDeviceProperties2 (its chain) */
-export function properties2(out)
+export function properties2(out, expanded_descriptors = false)
 {
-    out.properties = properties();
+    out.properties = properties(expanded_descriptors);
     fill_chain(out.pNext, CHAIN_PROPERTIES);
 }
 
@@ -338,6 +341,12 @@ export function features()
 export const QUEUE_FAMILIES = [
     // (timestamps: the time the device makes the batch, in ns)
     { queueFlags: 7, queueCount: 1, timestampValidBits: 64, minImageTransferGranularity: { width: 1, height: 1, depth: 1 } },
+];
+
+// P1's additional logical queue has its own Vulkan ordering but uses the
+// same physical WebGPU queue. It needs a distinct family for the 1.4 CTS check.
+export const TRANSFER_QUEUE_FAMILIES = [...QUEUE_FAMILIES,
+    { queueFlags: 4, queueCount: 1, timestampValidBits: 0, minImageTransferGranularity: { width: 1, height: 1, depth: 1 } },
 ];
 
 const DEVICE_LOCAL = 1, HOST_VISIBLE = 2, HOST_COHERENT = 4, HOST_CACHED = 8;
@@ -487,6 +496,16 @@ const USAGE_FEATURES = [
     [0x80, F.COLOR | F.DEPTH],  // INPUT_ATTACHMENT: one of them
 ];
 
+export const HOST_TRANSFER_USAGE = 0x00400000;
+export const HOST_TRANSFER_FORMAT_FEATURE = 0x400000000000;
+
+/** The P1 host-transfer prototype's optimal 2D RGBA8 transfer images. */
+export function host_copy_configuration(format, type, tiling, usage, flags)
+{
+    return format === 37 && type === 1 && tiling === 0 &&
+        !(usage & ~(HOST_TRANSFER_USAGE | 3)) && !flags;
+}
+
 /**
  * VkImageFormatProperties, or null when the combination is not supported
  * @param {number} format
@@ -495,9 +514,11 @@ const USAGE_FEATURES = [
  * @param {number} usage
  * @param {number} flags VkImageCreateFlags
  */
-export function image_format_properties(format, type, tiling, usage, flags)
+export function image_format_properties(format, type, tiling, usage, flags, experimental_host_copy = false)
 {
     const entry = FORMATS[format];
+    const host_transfer = usage & HOST_TRANSFER_USAGE;
+    if(host_transfer && (!experimental_host_copy || !host_copy_configuration(format, type, tiling, usage, flags))) return null;
     // (optimal tiling, and the linear modifier's: an image is a texture either way)
     if(!entry || !entry[0] || tiling !== 0 && tiling !== TILING_DRM_FORMAT_MODIFIER) return null;
     const features = format_properties(format).optimalTilingFeatures;
@@ -515,7 +536,7 @@ export function image_format_properties(format, type, tiling, usage, flags)
     if(flags & ~(0x8 | 0x10 | 0x20 | 0x80 | 0x100 | 0x400)) return null;
     const max = type === 0 ? [8192, 1, 1] : type === 1 ? [8192, 8192, 1] : [2048, 2048, 2048];
     const levels = Math.floor(Math.log2(Math.max(...max))) + 1;
-    const multisample = type === 1 && entry[1].includes("m") && !(flags & 0x10) && !(usage & 0x8);
+    const multisample = !host_transfer && type === 1 && entry[1].includes("m") && !(flags & 0x10) && !(usage & 0x8);
     return {
         maxExtent: { width: max[0], height: max[1], depth: max[2] },
         maxMipLevels: levels,

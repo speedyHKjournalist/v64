@@ -32,11 +32,12 @@ records the exact translator or host validation diagnostic for each
 blocked case. The `*-prototype` cases send hand-written WGSL directly
 to the browser with explicit bindings. They exercise candidate lowerings
 at WebGPU level. The buffer address prototype serializes WebGPU bytes
-and address mappings, while Venus snapshot integration is a guest
-milestone. The generated Venus protocol has a
-`vkGetBufferDeviceAddress` codec, and the device model currently reports
-Vulkan 1.1. Guest feature negotiation, executable address commands and
-CTS require separate end-to-end evidence.
+and address mappings. The separate guest address experiment obtains the
+addresses through Mesa, lowers the physical pointer operations, and checks both
+buffers after a full VM save and restore. The guest uses the Vulkan 1.1 / SPIR-V
+1.3 version of the fixture. The review also tests the VX narrow-integer,
+variable-pointer, scalar-layout and subgroup lowerings and a dynamically
+indexed fixed sampled-image array with explicit LOD. [Guest and browser review](../../../acceptance/venus/p1-review.json).
 [Venus protocol](../../../../src/graphics_adapters/virtio_gpu/venus_protocol.js) ·
 [Venus device model](../../../../src/graphics_adapters/virtio_gpu/venus_vk.js) ·
 [Guest API version](../../../../src/graphics_adapters/virtio_gpu/venus_device_info.js)
@@ -99,6 +100,7 @@ node tests/devices/virtio_gpu_venus.js
 The browser test sends the binary fixture through the Venus compute pipeline
 handlers and VX. It verifies specialization, virtual invocation builtins,
 device-scope release and acquire fences, and the payload, guard and observed
-values across virtual workgroups. Workgroup-scope fences and a structured loop
-are rejected before pipeline submission. The Venus ring test covers both the
+values across virtual workgroups. The rejection controls exercise unsupported scope and control flow. The
+follow-up probes cover statically bounded loops, a singleton workgroup control
+barrier and ordered fragment publishes and observations in separate passes. The Venus ring test covers both the
 Vulkan error reply and the fatal ring status for an asynchronous rejection.

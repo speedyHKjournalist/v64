@@ -1,6 +1,10 @@
+import "../../../src/browser/glbridge/vx/vx_executor.js";
 import { Venus } from "../../../src/graphics_adapters/virtio_gpu/venus.js";
-import { VK_ERROR_FEATURE_NOT_PRESENT } from "../../../src/graphics_adapters/virtio_gpu/venus_device_info.js";
+import { FORMATS, HOST_TRANSFER_FORMAT_FEATURE, HOST_TRANSFER_USAGE, VK_ERROR_FEATURE_NOT_PRESENT,
+    VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INITIALIZATION_FAILED } from "../../../src/graphics_adapters/virtio_gpu/venus_device_info.js";
 import { VulkanModel } from "../../../src/graphics_adapters/virtio_gpu/venus_vk.js";
+import { HOST_COPY_EXTENSION, HOST_COPY_FEATURES, HOST_COPY_PROPERTIES } from "../../../src/graphics_adapters/virtio_gpu/venus_vk_host_copy.js";
+import { Virgl } from "../../../src/graphics_adapters/virtio_gpu/virgl.js";
 import { GUEST, VenusReader, VenusWriter } from "../../devices/venus_guest_protocol.js";
 
 const IMAGE = { width: 8, height: 8, depth: 1, layers: 3, mips: 2 };
@@ -184,11 +188,14 @@ function verifyMesaWire(check, sourceBytes)
         pQueueCreateInfos: [{ sType: 2, queueFamilyIndex: 0, queueCount: 1, pQueuePriorities: [1] }],
     } });
     check(logicalDevice.ret === 0 && logicalDevice.pDevice === device, "create wire logical device");
-    const imageReply = call("vkCreateImage", { device, pImage: image, pCreateInfo: {
+    const imageCreate = {
         sType: 14, imageType: 1, format: 37, extent: IMAGE, mipLevels: IMAGE.mips, arrayLayers: IMAGE.layers,
-        samples: 1, tiling: 0, usage: 0x00400003, initialLayout: 0,
-    } });
-    check(imageReply.ret === 0 && imageReply.pImage === image, "create wire host-transfer image");
+        samples: 1, tiling: 0, usage: 3, initialLayout: 0,
+    };
+    check(call("vkCreateImage", { device, pImage: image, pCreateInfo: { ...imageCreate, usage: 3 | HOST_TRANSFER_USAGE } }).ret ===
+        VK_ERROR_FORMAT_NOT_SUPPORTED, "default wire device allowed host transfer usage");
+    const imageReply = call("vkCreateImage", { device, pImage: image, pCreateInfo: imageCreate });
+    check(imageReply.ret === 0 && imageReply.pImage === image, "create ordinary wire image");
     const { pMemoryRequirements } = call("vkGetImageMemoryRequirements", { device, image, pMemoryRequirements: {} });
     check(pMemoryRequirements.size >= 768 && (pMemoryRequirements.memoryTypeBits & 1), "wire image memory requirements");
     check(call("vkAllocateMemory", { device, pMemory: memory, pAllocateInfo: {
@@ -265,4 +272,176 @@ export async function hostImageCopy(ctx)
         reason: "Venus rejects the layout transition and both MESA copy commands with VK_ERROR_FEATURE_NOT_PRESENT and exposes one queue.",
         evidence: { staging, wire },
     };
+}
+
+export async function venusHostImageCopy({ device: gpuDevice, readBytes, check })
+{
+    const executor = new globalThis.V86VXExecutor.VXExecutor({ device: gpuDevice, formats: FORMATS });
+    const shared = new Uint8Array(4096), gpu = { hostmem_bytes: () => shared, resources: new Map() };
+    let receive, work = Promise.resolve();
+    gpu.virgl = new Virgl(gpu, {
+        listen: fn => { receive = fn; },
+        post(message) {
+            if(message.type !== "submit") return;
+            work = work.then(async () => {
+                check(message.stream === "vx", "expected a VX batch");
+                await executor.submit(message.bytes, { writeResponse: (offset, bytes) => receive({ type: "write", offset, bytes }) });
+                receive({ type: "done", seq: message.seq });
+            });
+        },
+    });
+    const model = new VulkanModel({ gpu, experimental_host_image_copy: true });
+    const venus = new Venus(gpu, model);
+    venus.create_context(1);
+    const ctx = venus.contexts.get(1);
+    const blob = venus.create_blob(1, 1, 0, 0, shared.length);
+    blob.map_offset = 0;
+    gpu.resources.set(1, blob);
+    const submit = async commands => {
+        const writer = new VenusWriter(512);
+        for(const [name, args] of commands) GUEST[name][0](writer, args);
+        const wait = venus.submit(1, writer.result());
+        let finished = !wait;
+        if(wait) wait(() => { finished = true; });
+        await work;
+        check(finished && venus.stats.errors === 0, venus.stats.last_error || "unfinished Venus command");
+        return !!wait;
+    };
+    const call = async (name, args, pending = false) => {
+        shared.fill(0xcc);
+        const replies = venus.stats.replies;
+        const waited = await submit([["vkSeekReplyCommandStreamMESA", { position: 0 }], [name, { ...args, cmd_flags: 1 }]]);
+        check(waited === pending && venus.stats.replies === replies + 1, name + " reply timing");
+        return GUEST[name][1](new VenusReader(shared));
+    };
+
+    try
+    {
+        await submit([["vkSetReplyCommandStreamMESA", { pStream: { resourceId: 1, offset: 0, size: shared.length } }]]);
+        const instance = 1, physicalDevice = 2, device = 3, sourceImage = 4, destImage = 6;
+        check((await call("vkCreateInstance", { pCreateInfo: { sType: 1 }, pInstance: instance })).ret === 0, "wire instance");
+        const physical = await call("vkEnumeratePhysicalDevices", { instance, pPhysicalDeviceCount: 1, pPhysicalDevices: [physicalDevice] });
+        check(physical.ret === 0 && physical.pPhysicalDevices[0] === physicalDevice, "wire physical device");
+        const { pFeatures } = await call("vkGetPhysicalDeviceFeatures2", {
+            physicalDevice, pFeatures: { sType: 1000059000, pNext: { sType: HOST_COPY_FEATURES } },
+        });
+        check(pFeatures.pNext.hostImageCopy === 1, "prototype hostImageCopy feature");
+        const { pQueueFamilyProperties } = await call("vkGetPhysicalDeviceQueueFamilyProperties", {
+            physicalDevice, pQueueFamilyPropertyCount: 2, pQueueFamilyProperties: [{}, {}],
+        });
+        check(pQueueFamilyProperties.length === 1 && pQueueFamilyProperties[0].queueCount === 1, "single queue");
+        const properties = async count => (await call("vkGetPhysicalDeviceProperties2", { physicalDevice, pProperties: {
+            sType: 1000059001, pNext: { sType: HOST_COPY_PROPERTIES, copySrcLayoutCount: count, copyDstLayoutCount: count,
+                pCopySrcLayouts: count ? [0] : null, pCopyDstLayouts: count ? [0] : null },
+        } })).pProperties.pNext;
+        const counts = await properties(0), layouts = await properties(1);
+        check(counts.copySrcLayoutCount === 1 && counts.copyDstLayoutCount === 1 &&
+            layouts.pCopySrcLayouts.join() === "1" && layouts.pCopyDstLayouts.join() === "1", "GENERAL copy layouts");
+        const format = async format => (await call("vkGetPhysicalDeviceFormatProperties2", {
+            physicalDevice, format, pFormatProperties: { sType: 1000059002, pNext: { sType: 1000360000 } },
+        })).pFormatProperties.pNext.optimalTilingFeatures;
+        check(await format(37) >= HOST_TRANSFER_FORMAT_FEATURE && await format(44) < HOST_TRANSFER_FORMAT_FEATURE,
+            "host transfer format feature scope");
+
+        const enable = { sType: 3, enabledExtensionCount: 1, ppEnabledExtensionNames: [HOST_COPY_EXTENSION],
+            queueCreateInfoCount: 1, pQueueCreateInfos: [{ sType: 2, queueFamilyIndex: 0, queueCount: 1, pQueuePriorities: [1] }] };
+        const create = (pDevice, pNext) => call("vkCreateDevice", { physicalDevice, pDevice, pCreateInfo: { ...enable, pNext } });
+        check((await create(device, { sType: HOST_COPY_FEATURES, hostImageCopy: 1 })).ret === 0, "enable host copy");
+        check((await create(8, null)).ret === 0, "create extension-only device");
+
+        const createImage = (device, pImage, format = 37) => call("vkCreateImage", { device, pImage, pCreateInfo: {
+            sType: 14, imageType: 1, format, extent: IMAGE, mipLevels: IMAGE.mips, arrayLayers: IMAGE.layers,
+            samples: 1, tiling: 0, usage: HOST_TRANSFER_USAGE | 3, initialLayout: 0,
+        } });
+        check((await createImage(device, 9, 44)).ret === VK_ERROR_FORMAT_NOT_SUPPORTED, "unsupported format accepted");
+        check((await createImage(8, 9)).ret === VK_ERROR_FORMAT_NOT_SUPPORTED, "feature disabled image accepted");
+        for(const image of [sourceImage, destImage])
+        {
+            check((await createImage(device, image)).ret === 0, "create wire image");
+            const { pMemoryRequirements } = await call("vkGetImageMemoryRequirements", { device, image, pMemoryRequirements: {} });
+            const memory = image + 1;
+            check((await call("vkAllocateMemory", { device, pMemory: memory, pAllocateInfo: {
+                sType: 5, allocationSize: pMemoryRequirements.size, memoryTypeIndex: 0,
+            } })).ret === 0, "allocate wire image memory");
+            check((await call("vkBindImageMemory", { device, image, memory, memoryOffset: 0 })).ret === 0, "bind wire image");
+        }
+
+        const sourceBytes = makeHostSource().bytes;
+        const transition = (image, newLayout) => call("vkTransitionImageLayout", { device, transitionCount: 1, pTransitions: [{
+            image, oldLayout: 0, newLayout,
+            subresourceRange: { aspectMask: 1, baseMipLevel: 1, levelCount: 1, baseArrayLayer: 1, layerCount: 2 },
+        }] });
+        const uploadRegion = { ...SOURCE, ...REGION, dataSize: sourceBytes.length, pData: sourceBytes };
+        const upload = (region, pending = false) => call("vkCopyMemoryToImageMESA", { device, pCopyMemoryToImageInfo: {
+            dstImage: sourceImage, dstImageLayout: 1, regionCount: 1, pRegions: [region],
+        } }, pending);
+        const destination = makeCpuMemory(DESTINATION, 0).bytes;
+        const download = (image, region, pending = false, dataSize = destination.length) => call("vkCopyImageToMemoryMESA", {
+            device, pCopyImageToMemoryInfo: { srcImage: image, srcImageLayout: 1, ...DESTINATION, ...region },
+            dataSize, pData: true,
+        }, pending);
+
+        check((await upload(uploadRegion)).ret === VK_ERROR_INITIALIZATION_FAILED, "upload before transition");
+        check((await transition(sourceImage, 7)).ret === VK_ERROR_INITIALIZATION_FAILED, "unsupported host layout");
+        check((await transition(sourceImage, 1)).ret === 0 && (await transition(destImage, 1)).ret === 0, "host layout transitions");
+        check((await upload({ ...uploadRegion, memoryRowLength: 1 })).ret === VK_ERROR_INITIALIZATION_FAILED, "invalid upload pitch");
+        const short = await download(sourceImage, REGION, false, destination.length - 4);
+        check(short.ret === VK_ERROR_INITIALIZATION_FAILED && short.pData === null, "short wire readback reply");
+        const untransitioned = await download(sourceImage, { ...REGION,
+            imageSubresource: { ...REGION.imageSubresource, baseArrayLayer: 0 },
+        });
+        check(untransitioned.ret === VK_ERROR_INITIALIZATION_FAILED && !untransitioned.pData, "untouched layer layout");
+        check(model.stats.batches === 0, "invalid copies reached VX");
+        check((await upload(uploadRegion, true)).ret === 0, "MESA upload");
+
+        const gpuTexture = image => executor.texture(ctx.objects.get(image).rid).texture;
+        const fullMip = gpuDevice.createBuffer({ size: 256 * 4 * IMAGE.layers, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+        try
+        {
+            const encoder = gpuDevice.createCommandEncoder();
+            encoder.copyTextureToBuffer({ texture: gpuTexture(sourceImage), mipLevel: 1 },
+                { buffer: fullMip, bytesPerRow: 256, rowsPerImage: 4 }, [4, 4, IMAGE.layers]);
+            gpuDevice.queue.submit([encoder.finish()]);
+            const actual = await readBytes(gpuDevice, fullMip, fullMip.size);
+            const expected = new Uint8Array(fullMip.size);
+            for(const [i, offset] of [1284, 1540, 2308, 2564].entries()) expected.set(ROWS[i], offset);
+            compareBytes(check, actual, expected, "MESA uploaded full mip");
+        }
+        finally { fullMip.destroy(); }
+
+        const imageToImage = await call("vkCopyImageToImage", { device, pCopyImageToImageInfo: {
+            srcImage: sourceImage, srcImageLayout: 1, dstImage: destImage, dstImageLayout: 1, regionCount: 1,
+            pRegions: [{ srcSubresource: REGION.imageSubresource, srcOffset: REGION.imageOffset,
+                dstSubresource: REGION.imageSubresource, dstOffset: { x: 0, y: 0, z: 0 }, extent: REGION.imageExtent }],
+        } }, true);
+        check(imageToImage.ret === 0, "host image-to-image");
+        const moved = await download(destImage, { ...REGION, imageOffset: { x: 0, y: 0, z: 0 } }, true);
+        check(moved.ret === 0, "MESA download after image-to-image");
+        for(const [i, offset] of [0, 28, 84, 112].entries()) destination.set(ROWS[i], offset);
+        compareBytes(check, moved.pData, destination, "MESA download bytes including staging padding");
+
+        // Seed the source independently on WebGPU so the readback cannot
+        // succeed by matching an erroneous origin in both copy directions.
+        const gpuBytes = Uint8Array.from({ length: 16 }, (_, i) => 0xf0 - i);
+        gpuDevice.queue.writeTexture({ texture: gpuTexture(destImage), mipLevel: 1, origin: [2, 2, 2] },
+            gpuBytes, { bytesPerRow: 8, rowsPerImage: 2 }, [2, 2, 1]);
+        const tight = await download(destImage, { memoryRowLength: 0, memoryImageHeight: 0,
+            imageOffset: { x: 2, y: 2, z: 0 }, imageExtent: REGION.imageExtent,
+            imageSubresource: { aspectMask: 1, mipLevel: 1, baseArrayLayer: 2, layerCount: 1 },
+        }, true, gpuBytes.length);
+        check(tight.ret === 0, "MESA download of independently seeded texels");
+        compareBytes(check, tight.pData, gpuBytes, "tight host image readback");
+        check(executor.errors === 0 && executor.warnings.length === 0 && gpu.virgl.requests.size === 0,
+            "VX errors or pending readbacks: " + executor.warnings.join("\n"));
+
+        return { mode: "emulated", evidence: { scope: "opt-in Venus prototype for optimal 2D RGBA8 transfer images",
+            hostImageCopy: pFeatures.pNext.hostImageCopy, queues: 1, layouts: Array.from(layouts.pCopySrcLayouts),
+            mipLevel: 1, layers: [1, 2], sourceLayout: SOURCE, destinationLayout: DESTINATION,
+            uploadBytes: sourceBytes.length, paddedDownload: Array.from(moved.pData), tightDownload: Array.from(tight.pData),
+            vxBatches: model.stats.batches, vxReadbacks: executor.stats.readbacks,
+            invalidCommands: ["unsupported format", "feature disabled", "upload before transition", "unsupported layout",
+                "short pitch", "short readback", "untransitioned layer"],
+        } };
+    }
+    finally { executor.reset(); }
 }

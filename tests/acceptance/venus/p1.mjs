@@ -10,7 +10,9 @@ assert.ok(["metal", "swiftshader"].includes(backend) && process.argv.length <= 4
     "Usage: node tests/acceptance/venus/p1.mjs metal|swiftshader [case ID]");
 const baseline = JSON.parse(fs.readFileSync(new URL("./p1-feasibility.json", import.meta.url)));
 const { prototype, serialProbe } = JSON.parse(fs.readFileSync(new URL("./p1-device-scope.json", import.meta.url)));
-const expected = { ...baseline.runs[backend].cases, [prototype.id]: prototype.mode, [serialProbe.id]: serialProbe.mode };
+const review = JSON.parse(fs.readFileSync(new URL("./p1-review.json", import.meta.url)));
+const expected = { ...baseline.runs[backend].cases, [prototype.id]: prototype.mode, [serialProbe.id]: serialProbe.mode,
+    ...review.caseOverrides };
 if(selected) assert.ok(Object.hasOwn(expected, selected), "Unknown P1 case: " + selected);
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));

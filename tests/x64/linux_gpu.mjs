@@ -25,6 +25,10 @@
 // and vulkan-tools. GPU_APK_REPO selects unpacked APKs for cross-linking vktest.
 // VKTEST_API selects 1.1–1.4, VKTEST_ONLY selects cases, and VKTEST_INJECT
 // (fail or early-exit) exercises the host's failure checks with the Venus ICD.
+// GPU_VENUS_DESCRIPTOR_PRESSURE=1 tests the seven-set pipeline through the real Venus ICD.
+// GPU_VENUS_ADDRESS_SNAPSHOT=1 checks GPU device addresses across a full v86 restore.
+// GPU_VENUS_HOST_IMAGE_COPY=1 runs the host image copy prototype and reference.
+// GPU_VENUS_TRANSFER_QUEUE=1 runs the Vulkan 1.4 alternative transfer queue probe.
 // SHOW_LOGS=1: echo the serial console; LINUX_GPU_TIMEOUT: ms (default 900000);
 // GPU_SCREENSHOT_AFTER: ms from a step's command to its screenshot, for every step
 // LINUX_GPU_MEMORY: MiB (default 1024; 1536 on arm64 and in live 3D scenarios below)
@@ -53,14 +57,20 @@ assert.ok(!arm || adapter === "virtio_gpu", "the virt machine has virtio_gpu onl
 const scenario = process.env.GPU_SCENARIO || "drm";
 const venus_baseline = scenario === "venus" && !arm;
 const system_disk = process.env.GPU_SYSTEM_DISK;
+const descriptor_pressure = process.env.GPU_VENUS_DESCRIPTOR_PRESSURE === "1";
+const address_snapshot = process.env.GPU_VENUS_ADDRESS_SNAPSHOT === "1";
+const host_image_copy = process.env.GPU_VENUS_HOST_IMAGE_COPY === "1";
+const transfer_queue = process.env.GPU_VENUS_TRANSFER_QUEUE === "1";
 const device_scope_cts = process.env.GPU_VENUS_CTS_TAR;
 const cts_serial_compute = !!device_scope_cts && process.env.GPU_VENUS_CTS_DEFAULT !== "1";
-if(device_scope_cts)
+const experiments = [descriptor_pressure, address_snapshot, host_image_copy, transfer_queue, device_scope_cts].filter(Boolean);
+if(experiments.length)
 {
+    assert.equal(experiments.length, 1, "select one P1 guest experiment per run");
     assert.ok(system_disk && venus_baseline && process.env.GPU_RENDERER === "chrome",
-        "GPU_VENUS_CTS_TAR requires an installed x86_64 disk and the Venus Chrome baseline");
-    assert.ok(fs.statSync(device_scope_cts).isFile(), "CTS tar disk missing");
+        "P1 guest experiments require the installed x86_64 disk and the Venus Chrome renderer");
 }
+if(device_scope_cts) assert.ok(fs.statSync(device_scope_cts).isFile(), "CTS tar disk missing");
 assert.ok(!system_disk || venus_baseline, "GPU_SYSTEM_DISK is supported by the x86_64 Venus scenario");
 const apk_repo = process.env.GPU_APK_REPO || directory + (system_disk ? "disk-repo" : "gpu-repo");
 const out = process.env.GPU_OUT || path.join(directory, "gpu-" + adapter + (process.env.GPU_LEVEL ? "-" + process.env.GPU_LEVEL : ""));
@@ -289,7 +299,9 @@ const SCENARIOS = {
                 /VKTEST done 0 failures[\s\S]*STEP_VKTEST_DONE/],
         ] : [
             ["tar -xf /dev/sdb -C /tmp && echo STEP_VKTEST_READY", /STEP_VKTEST_READY/],
-            [device_scope_cts ? "HOST device-scope-cts" : "HOST venus-baseline", null],
+            [device_scope_cts ? "HOST device-scope-cts" : address_snapshot ? "HOST address-snapshot" :
+                host_image_copy ? "HOST host-image-copy" : descriptor_pressure ? "HOST descriptor-pressure" :
+                    transfer_queue ? "HOST transfer-queue" : "HOST venus-baseline", null],
         ]),
         ["HOST stats", null],
     ],
@@ -511,7 +523,9 @@ function build_vktest()
     const host = run("rustc", ["-vV"]).match(/host: (.+)/)[1];
     const lld = process.env.LD_LLD || `${run("rustc", ["--print", "sysroot"])}/lib/rustlib/${host}/bin/rust-lld`;
     // the shaders, as C arrays: tests/x64/vktest_shaders/ by naga (Vulkan GLSL)
-    const shaders = [];
+    const addressBytes = fs.readFileSync(path.join(root, "tests/glbridge/venus_p1/spirv/buffer-device-address-vk11.spv"));
+    const addressWords = new Uint32Array(addressBytes.buffer, addressBytes.byteOffset, addressBytes.byteLength / 4);
+    const shaders = ["static const uint32_t SPV_address_comp[] = {" + [...addressWords].join(",") + "};"];
     for(const name of fs.readdirSync(root + "tests/x64/vktest_shaders").sort())
     {
         const stage = { vert: "vert", frag: "frag", comp: "compute" }[name.split(".").pop()];
@@ -647,6 +661,45 @@ async function capture_venus_output(name, command, filename = name + ".txt")
     return { status, log: bytes.toString("utf8") };
 }
 
+async function save_and_restore()
+{
+    await emulator.stop();
+    const state = await emulator.save_state();
+    await emulator.restore_state(state);
+    await emulator.run();
+    return state.byteLength;
+}
+
+async function run_descriptor_pressure()
+{
+    const results = baseline.descriptorPressure = {};
+    for(const [name, driver] of Object.entries(drivers))
+    {
+        const prefix = `export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/${driver.icd}_icd.x86_64.json; `;
+        const test = await capture_venus_output(name + "-descriptors", prefix + "/tmp/vktest --descriptor-pressure");
+        assert.equal(test.status, 0, test.log);
+        assert.match(test.log, name === "venus" ? /VKTEST driver 22 venus/i : /VKTEST driver 13 llvmpipe/i);
+        assert.match(test.log, /^VKTEST descriptor PASS sets=7 ubo=15 ssbo=8 push=256 dispatches=2 verifiedWords=32$/m);
+        results[name] = { exitCode: test.status, submissions: 1, dispatches: 2, verifiedWords: 32 };
+    }
+}
+
+async function run_address_snapshot()
+{
+    const result = await capture_venus_output("address-before", "export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json; " +
+        "(/tmp/vktest --address-snapshot >/tmp/address.log 2>&1; echo $? >/tmp/address.rc) </dev/null >/dev/null 2>&1 & " +
+        "while ! grep -q '^VKTEST address pass 2 ok' /tmp/address.log && ! test -e /tmp/address.rc; do sleep 1; done; cat /tmp/address.log");
+    assert.equal(result.status, 0);
+    assert.match(result.log, /VKTEST driver 22 venus/i);
+    assert.match(result.log, /^VKTEST address pass 2 ok$/m, JSON.stringify(emulator.v86.cpu.devices.graphics_adapter.device["virtio_gpu"].venus.stats));
+    const snapshotBytes = await save_and_restore();
+    const resumed = await capture_venus_output("address-restored", "touch /tmp/venus-address-resume; " +
+        "while ! test -e /tmp/address.rc; do sleep 1; done; cat /tmp/address.log; exit $(cat /tmp/address.rc)");
+    assert.equal(resumed.status, 0, resumed.log);
+    assert.deepEqual([...resumed.log.matchAll(/^VKTEST address pass (\d+) ok$/gm)].map(m => +m[1]), [1, 2, 3]);
+    baseline.addressSnapshot = { snapshotBytes, guestExitCode: resumed.status, verifiedSubmissions: 3, addressTargets: 2 };
+}
+
 async function run_device_scope_cts()
 {
     const prefix = "export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json; ";
@@ -727,6 +780,52 @@ async function run_venus_baseline()
     assert.equal(errors.length, 0, errors.join("\n"));
 }
 
+async function run_host_image_copy()
+{
+    const results = baseline.hostImageCopy = {};
+    for(const [name, driver] of Object.entries(drivers))
+    {
+        const prefix = `export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/${driver.icd}_icd.x86_64.json; `;
+        const summary = await capture_venus_output(name + "-vulkaninfo-summary", prefix + "vulkaninfo --summary");
+        assert.equal(summary.status, 0, summary.log);
+        const identity = read_vulkaninfo(summary.log, driver);
+        const test = await capture_venus_output(name + "-host-image-copy", prefix + "/tmp/vktest --host-image-copy");
+        console.log(`[${elapsed()}] ${name} host image copy rc=${test.status}\n${test.log.trimEnd()}`);
+        const match = /^HOSTCOPY PASS mip=1 layers=1,2 full-mip=192 upload=108 pitched-download=120 tight-download=16 raw=([1-9]\d*) padding=(\d+)\/88$/m.exec(test.log);
+        results[name] = { identity, exitCode: test.status, rawBytes: Number(match?.[1]), preservedPaddingBytes: Number(match?.[2]) };
+        assert.equal(test.status, 0, test.log);
+        assert.ok(match, test.log);
+    }
+    assert.equal(results.venus.rawBytes, 64, "prototype raw RGBA8 layout size");
+    assert.equal(results.lavapipe.preservedPaddingBytes, 88, "reference padding");
+    // The P1 host-copy record preserves the measured padding outcome. The separate transfer queue supplies the alternative path.
+}
+
+async function run_transfer_queue(venus)
+{
+    const results = baseline.transferQueue = {};
+    for(const [name, driver] of Object.entries(drivers))
+    {
+        const prefix = `export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/${driver.icd}_icd.x86_64.json; `;
+        const summary = await capture_venus_output(name + "-vulkaninfo-summary", prefix + "vulkaninfo --summary");
+        assert.equal(summary.status, 0, summary.log);
+        const identity = read_vulkaninfo(summary.log, driver);
+        const test = await capture_venus_output(name + "-transfer-queue", prefix + "/tmp/vktest --transfer-queue");
+        console.log(`[${elapsed()}] ${name} transfer queue rc=${test.status}\n${test.log.trimEnd()}`);
+        const match = /^MULTIQUEUE PASS family=(\d+) wait-before-signal=(\d) timelines=3,7 binary=1 verified-bytes=64$/m.exec(test.log);
+        assert.equal(test.status, 0, test.log);
+        assert.ok(match, test.log);
+        results[name] = { identity, exitCode: test.status, transferFamily: Number(match[1]), waitBeforeSignal: match[2] === "1" };
+    }
+    assert.equal(results.venus.transferFamily, 1, "distinct transfer queue family must be available to Mesa");
+    assert.equal(results.venus.waitBeforeSignal, true, "guest did not exercise wait-before-signal");
+    results.venus.transferSubmissions = venus.vk.stats.transfer_queue_submissions;
+    results.venus.rendererReadbacks = remote.stats.writes;
+    // Mesa also submits its own fence feedback and idle checks on this queue.
+    assert.ok(results.venus.transferSubmissions >= 2, "both application transfer batches must reach VX");
+    assert.ok(results.venus.rendererReadbacks >= 4, "real renderer must return submitted bytes");
+}
+
 /** A step's third element: { screenshot, after } */
 const arguments_of = step => step[2] || {};
 
@@ -741,6 +840,10 @@ try
     if(!arm) cpu.wm.exports.set_x64_test_capabilities(1);
     const venus = cpu.devices.graphics_adapter && cpu.devices.graphics_adapter.device["virtio_gpu"]?.venus;
     if(cts_serial_compute) venus.vk.experimental_serial_compute = true;
+    if(address_snapshot) venus.vk.experimental_address = true;
+    if(descriptor_pressure) venus.vk.experimental_descriptors = true;
+    if(host_image_copy) venus.vk.experimental_host_image_copy = true;
+    if(transfer_queue) venus.vk.experimental_transfer_queue = true;
     if(venus && +process.env.VENUS_TRACE)
     {
         venus.on_command = (name, a) => {
@@ -820,6 +923,10 @@ try
             // HOST snapshot (saved, then restored in place)
             const [verb, ...values] = command.slice(5).split(" ");
             if(verb === "venus-baseline") await run_venus_baseline();
+            else if(verb === "host-image-copy") await run_host_image_copy();
+            else if(verb === "transfer-queue") await run_transfer_queue(venus);
+            else if(verb === "descriptor-pressure") await run_descriptor_pressure();
+            else if(verb === "address-snapshot") await run_address_snapshot();
             else if(verb === "device-scope-cts") await run_device_scope_cts();
             else if(verb === "set_display_size") emulator.set_display_size(...values.map(Number));
             // HOST pointer <x> <y> (fractions of the screen), HOST click, HOST type <text>,
@@ -855,11 +962,8 @@ try
             }
             else if(verb === "snapshot")
             {
-                await emulator.stop();
-                const state = await emulator.save_state();
-                await emulator.restore_state(state);
-                await emulator.run();
-                console.log(`[${elapsed()}] snapshot: ${(state.byteLength / 1048576).toFixed(1)} MiB, restored`);
+                const bytes = await save_and_restore();
+                console.log(`[${elapsed()}] snapshot: ${(bytes / 1048576).toFixed(1)} MiB, restored`);
             }
             else throw new Error("unknown HOST step " + verb);
             console.log(`[${elapsed()}] ${command}`);

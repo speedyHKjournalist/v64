@@ -313,6 +313,15 @@ function reads(body, self, counts, indent, name)
                 const v = "n" + (serial++);
                 emit("const " + v + " = r.size();");
                 counts.set(s.args[1], v);
+                // Retain the output capacity where the renderer fills a raw
+                // primitive array, whose request carries no element values.
+                if(name === "vn_encode_vkCopyImageToMemoryMESA") emit("a.pDataLength = " + v + ";");
+                if(name === "vn_encode_VkPhysicalDeviceHostImageCopyProperties_self_partial" ||
+                    name === "vn_encode_VkPhysicalDeviceVulkan14Properties_self_partial")
+                {
+                    const pointer = s.args[1].match(/\b(pCopySrcLayouts|pCopyDstLayouts)\b/)?.[1];
+                    if(pointer) emit("o." + pointer + " = " + v + " ? [] : null;");
+                }
                 continue;
             }
             // a union's tag

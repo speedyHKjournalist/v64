@@ -1,0 +1,41 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(std140, set=0, binding=0) uniform U0 { uvec4 v; } u0;
+layout(std140, set=0, binding=1) uniform U1 { uvec4 v; } u1;
+layout(std140, set=1, binding=0) uniform U2 { uvec4 v; } u2;
+layout(std140, set=1, binding=1) uniform U3 { uvec4 v; } u3;
+layout(std140, set=2, binding=0) uniform U4 { uvec4 v; } u4;
+layout(std140, set=2, binding=1) uniform U5 { uvec4 v; } u5;
+layout(std140, set=3, binding=0) uniform U6 { uvec4 v; } u6;
+layout(std140, set=3, binding=1) uniform U7 { uvec4 v; } u7;
+layout(std140, set=4, binding=0) uniform U8 { uvec4 v; } u8;
+layout(std140, set=4, binding=1) uniform U9 { uvec4 v; } u9;
+layout(std140, set=5, binding=0) uniform U10 { uvec4 v; } u10;
+layout(std140, set=5, binding=1) uniform U11 { uvec4 v; } u11;
+layout(std140, set=6, binding=0) uniform U12 { uvec4 v; } u12;
+layout(std140, set=6, binding=1) uniform U13 { uvec4 v; } u13;
+layout(std140, set=6, binding=2) uniform U14 { uvec4 v; } u14;
+layout(std430, set=0, binding=3) buffer S0 { uint v[4]; } s0;
+layout(std430, set=0, binding=4) buffer S1 { uint v[4]; } s1;
+layout(std430, set=1, binding=3) buffer S2 { uint v[4]; } s2;
+layout(std430, set=1, binding=4) buffer S3 { uint v[4]; } s3;
+layout(std430, set=2, binding=3) buffer S4 { uint v[4]; } s4;
+layout(std430, set=2, binding=4) buffer S5 { uint v[4]; } s5;
+layout(std430, set=3, binding=3) buffer S6 { uint v[4]; } s6;
+layout(std430, set=3, binding=4) buffer S7 { uint v[4]; } s7;
+layout(push_constant) uniform Push { uvec4 words[16]; } pc;
+void main() {
+    uint sum = u0.v.x + 2u*u1.v.x + 3u*u2.v.x + 4u*u3.v.x + 5u*u4.v.x +
+        6u*u5.v.x + 7u*u6.v.x + 8u*u7.v.x + 9u*u8.v.x + 10u*u9.v.x +
+        11u*u10.v.x + 12u*u11.v.x + 13u*u12.v.x + 14u*u13.v.x + 15u*u14.v.x;
+    uint tail = pc.words[15].w, index = 1u + (tail & 1u);
+    sum += pc.words[0].x + pc.words[7].z + tail;
+    s0.v[index] = sum + s0.v[0] * 1u;
+    s1.v[index] = sum + s1.v[0] * 2u;
+    s2.v[index] = sum + s2.v[0] * 3u;
+    s3.v[index] = sum + s3.v[0] * 4u;
+    s4.v[index] = sum + s4.v[0] * 5u;
+    s5.v[index] = sum + s5.v[0] * 6u;
+    s6.v[index] = sum + s6.v[0] * 7u;
+    s7.v[index] = sum + s7.v[0] * 8u;
+}

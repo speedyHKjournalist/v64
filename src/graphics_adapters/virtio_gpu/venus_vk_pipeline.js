@@ -6,6 +6,7 @@
 
 import { VX } from "../renderer_protocol.js";
 import { VK_SUCCESS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_OUT_OF_HOST_MEMORY, REMAINING, out_array } from "./venus_device_info.js";
+import { ADDRESS_SET, lower_address_module } from "./venus_address.js";
 import { GLSL_MEMORY_MODEL, VULKAN_MEMORY_MODEL, prepare_serial_compute, spirv_memory_model } from "./venus_serial_compute.js";
 
 const STYPE_RENDER_PASS_MULTIVIEW = 1000053000;
@@ -148,7 +149,23 @@ export const PIPELINE_HANDLERS = {
             module.serial_memory_model = spirv_memory_model(bytes);
             if(module.serial_memory_model === VULKAN_MEMORY_MODEL) module.serial_spirv = bytes.slice();
         }
-        vk.vx.command(VX.SHADER_CREATE, [module.rid, bytes.length], bytes);
+        let translated = bytes;
+        if(ctx.objects.get(a.device)?.experimental_address)
+        {
+            try
+            {
+                const lowered = lower_address_module(bytes);
+                if(lowered) { module.address = true; translated = lowered; }
+            }
+            catch(error)
+            {
+                a.pShaderModule = 0;
+                a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+                a.experimental_pipeline_error = String(error);
+                return null;
+            }
+        }
+        vk.vx.command(VX.SHADER_CREATE, [module.rid, translated.length], translated);
         ctx.objects.set(a.pShaderModule, module);
         a.ret = VK_SUCCESS;
         return null;
@@ -318,7 +335,7 @@ export const PIPELINE_HANDLERS = {
         {
             a.pPipelines?.fill(0);
             a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
-            a.experimental_serial_compute_error = "experimental Vulkan memory model requires a compute pipeline";
+            a.experimental_pipeline_error = "experimental Vulkan memory model requires a compute pipeline";
             return null;
         }
         (a.pCreateInfos || []).forEach((info, i) => {
@@ -336,11 +353,16 @@ export const PIPELINE_HANDLERS = {
         let serial;
         try
         {
+            for(const info of infos)
+            {
+                if(ctx.objects.get(info.stage.module)?.address && ctx.objects.get(info.layout)?.sets.length > ADDRESS_SET)
+                    throw new Error("experimental buffer address requires a free descriptor set");
+            }
             const experimental = ctx.objects.get(a.device)?.experimental_serial_compute === true;
             serial = experimental ? infos.map(info => {
                 const s = info.stage;
                 const shader = ctx.objects.get(s.module);
-                if(shader?.type === "shader_module" && shader.serial_memory_model === GLSL_MEMORY_MODEL) return null;
+                if(shader?.type === "shader_module" && (shader.serial_memory_model === GLSL_MEMORY_MODEL || shader.address)) return null;
                 if(shader?.type !== "shader_module" || !shader.serial_spirv)
                     throw new Error("experimental serial compute requires a separately created shader module with a known memory model");
                 const layout = ctx.objects.get(info.layout);
@@ -350,8 +372,8 @@ export const PIPELINE_HANDLERS = {
         }
         catch(error)
         {
-            a.experimental_serial_compute_error = String(error);
-            if(vk.debug) vk.debug(a.experimental_serial_compute_error);
+            a.experimental_pipeline_error = String(error);
+            if(vk.debug) vk.debug(a.experimental_pipeline_error);
             a.pPipelines?.fill(0);
             a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
             return null;
@@ -361,10 +383,11 @@ export const PIPELINE_HANDLERS = {
             const layout = ctx.objects.get(info.layout) || { sets: [], push_size: 0 };
             const pipeline = { type: "pipeline", rid: vk.new_rid(), bind_point: 1, layout: info.layout };
             const s = info.stage;
+            if(ctx.objects.get(s.module)?.address) pipeline.address_device = ctx.objects.get(a.device);
             vk.vx.command(VX.PIPELINE_CREATE, [pipeline.rid], json_bytes({ kind: "compute",
                 stages: [{ shader: (ctx.objects.get(s.module) || {}).rid || 0, stage: s.stage, entry: s.pName, constants: specialization(s.pSpecializationInfo) }],
                 ...(serial[i] ? { experimental_serial_compute: serial[i] } : {}),
-                set_count: layout.sets.length, push_size: layout.push_size }));
+                set_count: pipeline.address_device ? ADDRESS_SET + 1 : layout.sets.length, push_size: layout.push_size }));
             ctx.objects.set(id, pipeline);
         });
         a.ret = VK_SUCCESS;

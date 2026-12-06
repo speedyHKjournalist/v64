@@ -15,6 +15,10 @@ import { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_INCOMPLETE, VK_ERROR_OUT_OF_HO
     VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_DEVICE_LOST, VK_ERROR_LAYER_NOT_PRESENT, VK_ERROR_EXTENSION_NOT_PRESENT,
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED, out_array } from "./venus_device_info.js";
 
+import { ADDRESS_EXTENSION } from "./venus_address.js";
+import { HOST_COPY_EXTENSION, HOST_COPY_FEATURES, HOST_COPY_PROPERTIES, HOST_COPY_PERFORMANCE,
+    HOST_COPY_HANDLERS, host_copy_properties, handle_host_copy } from "./venus_vk_host_copy.js";
+
 const PAGE = 4096;
 /** the VX commands that make renderer objects (what a snapshot makes again) */
 const CREATIONS = new Set([VX.MEMORY_CREATE, VX.TEXTURE_CREATE, VX.VIEW_CREATE, VX.SAMPLER_CREATE, VX.SHADER_CREATE,
@@ -31,6 +35,10 @@ export function VulkanModel(options)
 {
     // The x64 CTS harness enables the serial compute experiment on its own device.
     this.experimental_serial_compute = false;
+    this.experimental_address = false;
+    this.experimental_descriptors = false;
+    this.experimental_host_image_copy = !!options.experimental_host_image_copy;
+    this.experimental_transfer_queue = false;
     this.host_visible_size = options.host_visible_size || 0;
     this.gpu = options.gpu || null;
     this.stats = { unimplemented: {}, submissions: 0, batches: 0, readbacks: 0 };
@@ -147,6 +155,15 @@ VulkanModel.prototype.prune_retired = function()
     for(const rid of [...this.retired.keys()]) if(!used.has(rid)) this.retired.delete(rid);
 };
 
+// A snapshot of an opt-in guest can only resume on the same experimental
+// profile. A missing seventh field identifies the historical default format.
+function experimental_profile(vk)
+{
+    return (vk.experimental_serial_compute ? 1 : 0) | (vk.experimental_address ? 2 : 0) |
+        (vk.experimental_descriptors ? 4 : 0) | (vk.experimental_host_image_copy ? 8 : 0) |
+        (vk.experimental_transfer_queue ? 16 : 0);
+}
+
 /** @return {!Array} */
 VulkanModel.prototype.get_state = function()
 {
@@ -157,7 +174,10 @@ VulkanModel.prototype.get_state = function()
         .concat(retired.map(([, dwords]) => [VX.DESTROY, [dwords[0]], null]));
     const contents = this.saved ? [...this.saved] : [];
     this.saved = null;
-    return [this.next_rid, this.host_allocated, this.device_allocated, created, contents, [...this.imports.values()]];
+    const state = [this.next_rid, this.host_allocated, this.device_allocated, created, contents, [...this.imports.values()]];
+    const profile = experimental_profile(this);
+    if(profile) state.push(profile);
+    return state;
 };
 
 /**
@@ -168,7 +188,8 @@ VulkanModel.prototype.get_state = function()
  */
 VulkanModel.prototype.set_state = function(state, contexts)
 {
-    const [next_rid, host_allocated, device_allocated, created, contents, imports] = state;
+    const [next_rid, host_allocated, device_allocated, created, contents, imports, profile] = state;
+    if(profile && profile !== experimental_profile(this)) throw new Error("Venus snapshot requires the same experimental device profile");
     this.next_rid = next_rid;
     this.host_allocated = host_allocated;
     this.device_allocated = device_allocated;
@@ -242,6 +263,7 @@ VulkanModel.prototype.destroy_context = function(ctx)
     for(const object of ctx.objects.values())
     {
         if(object.rid) this.vx.command(VX.DESTROY, [object.rid]);
+        if(object.address_dummy) this.vx.command(VX.DESTROY, [object.address_dummy]);
         if(object.type === "queue") this.queues.delete(object);
         if(object.type === "memory")
         {
@@ -270,6 +292,7 @@ VulkanModel.prototype.handle = function(ctx, name, a)
 {
     const handler = HANDLERS[name];
     if(handler) return handler(this, ctx, a) || null;
+    if(this.experimental_host_image_copy && HOST_COPY_HANDLERS[name]) return handle_host_copy(this, ctx, name, a);
     if(name.startsWith("vkCmd"))
     {
         // recorded; the submission turns it into VX
@@ -453,7 +476,17 @@ VulkanModel.prototype.submit = function(ctx, queue_id, submits, fence_id)
     if(!queue) return;
     const fence = fence_id ? ctx.objects.get(fence_id) : null;
     if(fence) { fence.signaled = false; fence.pending++; }
-    queue.pending.push({ ctx, submits, fence, generation: fence ? fence.generation : 0 });
+    const generation = fence ? fence.generation : 0;
+    if(queue.independent && submits.length > 1)
+    {
+        // A later batch in the same call can wait for work made runnable
+        // by an earlier batch. Put the fence on the final batch only.
+        for(let i = 0; i < submits.length; i++)
+        {
+            queue.pending.push({ ctx, submits: [submits[i]], fence: i === submits.length - 1 ? fence : null, generation });
+        }
+    }
+    else queue.pending.push({ ctx, submits, fence, generation });
     queue.ctx = ctx;
     this.queues.add(queue);
     this.pump();
@@ -469,7 +502,7 @@ VulkanModel.prototype.pump = function()
             const entry = queue.pending[0];
             const ready = entry.submits.every(s => s.waits.every(([id, value]) => {
                 const semaphore = entry.ctx.objects.get(id);
-                return !semaphore || !semaphore.timeline || timeline_ready(semaphore, value);
+                return !semaphore || (semaphore.timeline ? timeline_ready(semaphore, value) : !queue.independent || semaphore.signaled);
             }));
             if(!ready) break;
             queue.pending.shift();
@@ -487,6 +520,7 @@ VulkanModel.prototype.run_submission = function(queue, entry)
 {
     const ctx = entry.ctx;
     this.stats.submissions++;
+    if(queue.family === 1 && queue.independent) this.stats.transfer_queue_submissions = (this.stats.transfer_queue_submissions || 0) + 1;
     // the guest's writes through its mappings first
     this.gpu.upload_hostmem();
     const state = { written: new Map(), after: [], queries: new Map() };
@@ -516,8 +550,19 @@ VulkanModel.prototype.run_submission = function(queue, entry)
             signals.push([semaphore, value, semaphore.generation]);
         }
     }
+    const readbacks = this.stats.readbacks;
     this.read_back(state.written);
     this.read_queries(state.queries);
+    if(queue.independent && this.stats.readbacks === readbacks)
+    {
+        // VX acknowledges submission once its pending maps have completed.
+        // Include a map after GPU-only work before publishing the fence or
+        // binary semaphore to another queue or to the host.
+        const rid = this.new_rid();
+        this.vx.command(VX.MEMORY_CREATE, [rid, 4, 0]);
+        this.read({ rid }, 0, 4, () => {});
+        this.vx.command(VX.DESTROY, [rid]);
+    }
     // (the resources Venus draws into: what the GPU has is newer than what
     // the device last copied, for the display and the guest's transfers)
     for(const [, resource_id] of this.imports.values())
@@ -633,9 +678,21 @@ VulkanModel.prototype.timer = function(now)
 // The handlers
 
 const memory_model_extension = "VK_KHR_vulkan_memory_model";
+const host_copy_dependencies = ["VK_KHR_copy_commands2", "VK_KHR_format_feature_flags2"];
 function memory_model_struct(s)
 {
     return s.sType === INFO.STYPE.VULKAN_MEMORY_MODEL_FEATURES || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES;
+}
+
+function queue_families(vk)
+{
+    return vk.experimental_transfer_queue ? INFO.TRANSFER_QUEUE_FAMILIES : INFO.QUEUE_FAMILIES;
+}
+
+function get_queue(ctx, id, device, family, index, ring_idx)
+{
+    ctx.objects.set(id, { type: "queue", device, family, index, ring_idx, pending: [], inflight: 0,
+        independent: !!ctx.objects.get(device)?.independent_queues });
 }
 /** @type {!Object<string, function(!VulkanModel, !Object, !Object): ?function(function())>} */
 const HANDLERS = {
@@ -644,19 +701,46 @@ const HANDLERS = {
     "vkCreateDevice": function(vk, ctx, a)
     {
         const info = a.pCreateInfo;
+        const families = queue_families(vk), queue_infos = info.pQueueCreateInfos || [];
+        if(queue_infos.some(q => !families[q.queueFamilyIndex] || q.queueCount > families[q.queueFamilyIndex].queueCount))
+        {
+            a.ret = VK_ERROR_INITIALIZATION_FAILED;
+            return null;
+        }
         const extensions = info.ppEnabledExtensionNames || [];
         for(const name of extensions)
         {
+            if(name === ADDRESS_EXTENSION && vk.experimental_address) continue;
             if(name === memory_model_extension && vk.experimental_serial_compute) continue;
+            if(vk.experimental_host_image_copy && (name === HOST_COPY_EXTENSION || host_copy_dependencies.includes(name))) continue;
             if(!INFO.DEVICE_EXTENSIONS[name]) { a.ret = VK_ERROR_EXTENSION_NOT_PRESENT; return null; }
         }
         // the features asked for: VkPhysicalDeviceFeatures (or its Features2), the others false
         const supported = INFO.features();
         let asked = info.pEnabledFeatures;
-        let serial_compute = false;
+        let serial_compute = false, address = false, host_image_copy = false;
         for(let s = info.pNext; s; s = s.pNext)
         {
             if(s.sType === INFO.STYPE.PHYSICAL_DEVICE_FEATURES_2) asked = s.features;
+            if((s.sType === HOST_COPY_FEATURES || s.sType === INFO.STYPE.VULKAN_1_4_FEATURES) && s.hostImageCopy)
+            {
+                if(!vk.experimental_host_image_copy || !extensions.includes(HOST_COPY_EXTENSION))
+                {
+                    a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+                    return null;
+                }
+                host_image_copy = true;
+            }
+            if(s.sType === 1000257000 || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES)
+            {
+                if(s.bufferDeviceAddressCaptureReplay || s.bufferDeviceAddressMultiDevice ||
+                    s.bufferDeviceAddress && !(vk.experimental_address && extensions.includes(ADDRESS_EXTENSION)))
+                {
+                    a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+                    return null;
+                }
+                address = !!s.bufferDeviceAddress;
+            }
             if(!memory_model_struct(s)) continue;
             if(s.vulkanMemoryModelAvailabilityVisibilityChains || s.vulkanMemoryModelDeviceScope && !s.vulkanMemoryModel ||
                 s.vulkanMemoryModel && !(vk.experimental_serial_compute && extensions.includes(memory_model_extension)))
@@ -672,12 +756,17 @@ const HANDLERS = {
         }
         const device = { type: "device" };
         if(serial_compute) device.experimental_serial_compute = true;
+        if(address) device.experimental_address = true;
+        if(host_image_copy) device.experimental_host_image_copy = true;
+        if(queue_infos.some(q => q.queueFamilyIndex === 1)) device.independent_queues = true;
         ctx.objects.set(a.pDevice, device);
         a.ret = VK_SUCCESS;
         return null;
     },
     "vkDestroyDevice": function(vk, ctx, a)
     {
+        const dummy = ctx.objects.get(a.device)?.address_dummy;
+        if(dummy) vk.vx.command(VX.DESTROY, [dummy]);
         for(const [id, object] of ctx.objects)
         {
             if(object.type === "queue" && object.device === a.device) { vk.queues.delete(object); ctx.objects.delete(id); }
@@ -687,8 +776,7 @@ const HANDLERS = {
     },
     "vkGetDeviceQueue": function(vk, ctx, a)
     {
-        ctx.objects.set(a.pQueue, { type: "queue", device: a.device, family: a.queueFamilyIndex, index: a.queueIndex,
-            ring_idx: 0, pending: [], inflight: 0 });
+        get_queue(ctx, a.pQueue, a.device, a.queueFamilyIndex, a.queueIndex, 0);
         return null;
     },
     "vkGetDeviceQueue2": function(vk, ctx, a)
@@ -696,8 +784,7 @@ const HANDLERS = {
         const info = a.pQueueInfo;
         let ring_idx = 0;
         for(let s = info.pNext; s; s = s.pNext) if(s.sType === STYPE_DEVICE_QUEUE_TIMELINE_INFO_MESA) ring_idx = s.ringIdx;
-        ctx.objects.set(a.pQueue, { type: "queue", device: a.device, family: info.queueFamilyIndex, index: info.queueIndex,
-            ring_idx, pending: [], inflight: 0 });
+        get_queue(ctx, a.pQueue, a.device, info.queueFamilyIndex, info.queueIndex, ring_idx);
         return null;
     },
     "vkGetDeviceGroupPeerMemoryFeatures": function(vk, ctx, a)
@@ -765,11 +852,18 @@ const HANDLERS = {
 
     "vkGetPhysicalDeviceProperties": function(vk, ctx, a)
     {
-        a.pProperties = INFO.properties();
+        a.pProperties = INFO.properties(vk.experimental_descriptors);
     },
     "vkGetPhysicalDeviceProperties2": function(vk, ctx, a)
     {
-        INFO.properties2(a.pProperties);
+        INFO.properties2(a.pProperties, vk.experimental_descriptors);
+        if(vk.experimental_host_image_copy)
+        {
+            for(let s = a.pProperties.pNext; s; s = s.pNext)
+            {
+                if(s.sType === HOST_COPY_PROPERTIES || s.sType === INFO.STYPE.VULKAN_1_4_PROPERTIES) host_copy_properties(s);
+            }
+        }
     },
     "vkGetPhysicalDeviceFeatures": function(vk, ctx, a)
     {
@@ -780,6 +874,8 @@ const HANDLERS = {
         INFO.features2(a.pFeatures);
         for(let s = a.pFeatures.pNext; s; s = s.pNext)
         {
+            if(s.sType === HOST_COPY_FEATURES || s.sType === INFO.STYPE.VULKAN_1_4_FEATURES) s.hostImageCopy = +vk.experimental_host_image_copy;
+            if(s.sType === 1000257000 || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES) s.bufferDeviceAddress = +vk.experimental_address;
             if(memory_model_struct(s)) Object.assign(s, {
                 vulkanMemoryModel: +vk.experimental_serial_compute,
                 vulkanMemoryModelDeviceScope: +vk.experimental_serial_compute,
@@ -792,9 +888,11 @@ const HANDLERS = {
         if(a.pLayerName) { a.ret = VK_ERROR_LAYER_NOT_PRESENT; return; }
         const names = Object.keys(INFO.DEVICE_EXTENSIONS);
         if(vk.experimental_serial_compute) names.push(memory_model_extension);
+        if(vk.experimental_host_image_copy) names.push(HOST_COPY_EXTENSION, ...host_copy_dependencies);
+        if(vk.experimental_address) names.push(ADDRESS_EXTENSION);
         out_array(a, "pPropertyCount", "pProperties", names, (out, name) => {
             out.extensionName = name;
-            out.specVersion = name === memory_model_extension ? 3 : INFO.DEVICE_EXTENSIONS[name];
+            out.specVersion = name === memory_model_extension ? 3 : INFO.DEVICE_EXTENSIONS[name] || 1;
         });
     },
     "vkEnumerateDeviceLayerProperties": function(vk, ctx, a)
@@ -803,11 +901,11 @@ const HANDLERS = {
     },
     "vkGetPhysicalDeviceQueueFamilyProperties": function(vk, ctx, a)
     {
-        out_array(a, "pQueueFamilyPropertyCount", "pQueueFamilyProperties", INFO.QUEUE_FAMILIES, (out, family) => Object.assign(out, /** @type {!Object} */ (family)));
+        out_array(a, "pQueueFamilyPropertyCount", "pQueueFamilyProperties", queue_families(vk), (out, family) => Object.assign(out, /** @type {!Object} */ (family)));
     },
     "vkGetPhysicalDeviceQueueFamilyProperties2": function(vk, ctx, a)
     {
-        out_array(a, "pQueueFamilyPropertyCount", "pQueueFamilyProperties", INFO.QUEUE_FAMILIES, (out, family) => {
+        out_array(a, "pQueueFamilyPropertyCount", "pQueueFamilyProperties", queue_families(vk), (out, family) => {
             out.queueFamilyProperties = family;
         });
     },
@@ -829,6 +927,14 @@ const HANDLERS = {
         a.pFormatProperties.formatProperties = props;
         for(let s = a.pFormatProperties.pNext; s; s = s.pNext)
         {
+            if(s.sType === INFO.STYPE.FORMAT_PROPERTIES_3 && vk.experimental_host_image_copy)
+            {
+                Object.assign(s, props);
+                if(INFO.host_copy_configuration(a.format, 1, 0, INFO.HOST_TRANSFER_USAGE, 0))
+                {
+                    s.optimalTilingFeatures += INFO.HOST_TRANSFER_FORMAT_FEATURE;
+                }
+            }
             if(s.sType !== INFO.STYPE.DRM_FORMAT_MODIFIER_PROPERTIES_LIST && s.sType !== INFO.STYPE.DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2) continue;
             // (the linear modifier, with optimal tiling's features)
             const modifiers = props.optimalTilingFeatures ? [{ drmFormatModifier: INFO.DRM_FORMAT_MOD_LINEAR, drmFormatModifierPlaneCount: 1,
@@ -843,7 +949,7 @@ const HANDLERS = {
     },
     "vkGetPhysicalDeviceImageFormatProperties": function(vk, ctx, a)
     {
-        const props = INFO.image_format_properties(a.format, a.type, a.tiling, a.usage, a.flags);
+        const props = INFO.image_format_properties(a.format, a.type, a.tiling, a.usage, a.flags, vk.experimental_host_image_copy);
         a.pImageFormatProperties = props || {};
         a.ret = props ? VK_SUCCESS : VK_ERROR_FORMAT_NOT_SUPPORTED;
     },
@@ -863,10 +969,16 @@ const HANDLERS = {
             a.ret = VK_ERROR_FORMAT_NOT_SUPPORTED;
             return;
         }
-        const props = INFO.image_format_properties(info.format, info.type, info.tiling, info.usage, info.flags);
+        const host_copy = vk.experimental_host_image_copy && !handle_type;
+        const props = INFO.image_format_properties(info.format, info.type, info.tiling, info.usage, info.flags, host_copy);
         a.pImageFormatProperties.imageFormatProperties = props || {};
         for(let s = a.pImageFormatProperties.pNext; s; s = s.pNext)
         {
+            if(s.sType === HOST_COPY_PERFORMANCE)
+            {
+                s.optimalDeviceAccess = 0;
+                s.identicalMemoryLayout = +(!!props && !!(info.usage & INFO.HOST_TRANSFER_USAGE));
+            }
             if(s.sType !== INFO.STYPE.EXTERNAL_IMAGE_FORMAT_PROPERTIES) continue;
             s.externalMemoryProperties = handle_type ? { externalMemoryFeatures: INFO.MEMORY_DEDICATED_ONLY | INFO.MEMORY_IMPORTABLE,
                 exportFromImportedHandleTypes: 0, compatibleHandleTypes: INFO.MEMORY_HANDLE_DMA_BUF } :

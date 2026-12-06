@@ -1,4 +1,4 @@
-// The experimental Vulkan-memory-model path is limited to bounded, acyclic
+// The experimental Vulkan-memory-model path is limited to bounded
 // storage-buffer compute. A VX shader runs the virtual invocations in order
 // in one physical invocation, with storage synchronization between them.
 
@@ -7,17 +7,17 @@ const OP = {
     TYPE_INT: 21, TYPE_RUNTIME_ARRAY: 29, TYPE_STRUCT: 30, TYPE_POINTER: 32,
     CONSTANT: 43, CONSTANT_COMPOSITE: 44, SPEC_CONSTANT: 50, SPEC_CONSTANT_COMPOSITE: 51, SPEC_CONSTANT_OP: 52,
     FUNCTION: 54, VARIABLE: 59, LOAD: 61, STORE: 62, DECORATE: 71, MEMBER_DECORATE: 72,
-    IADD: 128, ISUB: 130, IMUL: 132, MEMORY_BARRIER: 225, ATOMIC_LOAD: 227, ATOMIC_STORE: 228,
+    IADD: 128, ISUB: 130, IMUL: 132, SELECT: 169, ULESS_THAN: 176, CONTROL_BARRIER: 224, MEMORY_BARRIER: 225, ATOMIC_LOAD: 227, ATOMIC_STORE: 228,
     ATOMIC_EXCHANGE: 229, ATOMIC_IADD: 234, ATOMIC_AND: 240, ATOMIC_OR: 241, ATOMIC_XOR: 242,
-    SELECTION_MERGE: 247, LABEL: 248, BRANCH: 249, BRANCH_CONDITIONAL: 250, EXECUTION_MODE_ID: 331,
+    PHI: 245, LOOP_MERGE: 246, SELECTION_MERGE: 247, LABEL: 248, BRANCH: 249, BRANCH_CONDITIONAL: 250, EXECUTION_MODE_ID: 331,
 };
 const ATOMICS = new Set([OP.ATOMIC_LOAD, OP.ATOMIC_STORE, OP.ATOMIC_EXCHANGE, OP.ATOMIC_IADD,
     OP.ATOMIC_AND, OP.ATOMIC_OR, OP.ATOMIC_XOR]);
 const SIMPLE = new Set([
     0, 19, 20, 23, 33, 41, 42, 56, 65, // Nop, Void, Bool, Vector, Function type, true, false, End, AccessChain
     79, 80, 81, 83, 124, // VectorShuffle, CompositeConstruct, CompositeExtract, CopyObject, Bitcast
-    OP.IADD, OP.ISUB, OP.IMUL, 164, 165, 166, 167, 168, 169, 170, 171, 176, 194, 196, 197, 198, 199,
-    245, OP.LABEL, 253, // Phi, Label, Return
+    OP.IADD, OP.ISUB, OP.IMUL, 164, 165, 166, 167, 168, OP.SELECT, 170, 171, OP.ULESS_THAN, 194, 196, 197, 198, 199,
+    OP.PHI, OP.LABEL, 253, // Phi, Label, Return
 ]);
 const DEBUG = new Set([2, 3, 4, 5, 6, 7, 8, 317, 330]); // source, names, source locations and ModuleProcessed
 const STORAGE_BUFFER = 12;
@@ -25,6 +25,7 @@ const ALLOWED_STORAGE = new Set([1, 7, STORAGE_BUFFER]); // Input, Function, Sto
 const DECORATION = { SPEC_ID: 1, BLOCK: 2, ARRAY_STRIDE: 6, BUILTIN: 11, NON_WRITABLE: 24, NON_READABLE: 25,
     BINDING: 33, DESCRIPTOR_SET: 34, OFFSET: 35 };
 const MAX_WORDS = 4096;
+const MAX_LOOP_ITERATIONS = 64;
 export const GLSL_MEMORY_MODEL = 1, VULKAN_MEMORY_MODEL = 3;
 
 function check(condition, detail)
@@ -68,6 +69,99 @@ export function spirv_memory_model(bytes)
     return model;
 }
 
+function loop_budget(instructions, labels, owners, constants, uints)
+{
+    const loops = [], edges = [], definitions = new Map();
+    for(const [at, [op, args]] of instructions.entries())
+    {
+        if(op === OP.LOOP_MERGE) loops.push(at);
+        if([OP.PHI, OP.ULESS_THAN, OP.IADD, OP.SELECT].includes(op))
+        {
+            check(!definitions.has(args[1]), "duplicate control-flow value");
+            definitions.set(args[1], at);
+        }
+        if(op !== OP.BRANCH && op !== OP.BRANCH_CONDITIONAL && op !== OP.SELECTION_MERGE) continue;
+        const targets = op === OP.BRANCH_CONDITIONAL ? args.slice(1, 3) : args.slice(0, 1);
+        check(targets.length === (op === OP.BRANCH_CONDITIONAL ? 2 : 1) &&
+            targets.every(label => labels.has(label)), "invalid control flow target");
+        for(const target of targets) edges.push({ at, op, target });
+    }
+    if(!loops.length)
+    {
+        check(edges.every(({ at, target }) => labels.get(target) > at), "control flow must branch forward");
+        return 0;
+    }
+    const bounded = (condition, detail) => check(condition, "unverified bounded loop: " + detail);
+    bounded(loops.length === 1, "expected a single counted loop");
+    const [loop] = loops, header = owners[loop], header_at = labels.get(header);
+    const [, merge_args] = instructions[loop];
+    const [merge, latch, control] = merge_args, merge_at = labels.get(merge), latch_at = labels.get(latch);
+    const [branch, condition_args] = instructions[loop + 1] || [];
+    const [condition, body, exit] = condition_args || [];
+    bounded(merge_args.length === 3 && control === 0 && branch === OP.BRANCH_CONDITIONAL &&
+        condition_args.length === 3 && exit === merge && header_at < loop && loop < labels.get(body) &&
+        labels.get(body) < latch_at && latch_at < merge_at, "invalid header, continuation, or merge");
+
+    const def = (id, opcode) => {
+        const at = definitions.get(id);
+        const [op, args] = instructions[at] || [];
+        bounded(op === opcode, "unexpected counter, limit, or comparison instruction");
+        return [at, args];
+    };
+    const [comparison_at, compare] = def(condition, OP.ULESS_THAN);
+    const [,, counter, limit] = compare;
+    const [phi_at, phi] = def(counter, OP.PHI);
+    bounded(compare.length === 4 && phi.length === 6 && uints.has(phi[0]) &&
+        header_at < phi_at && phi_at < comparison_at && comparison_at < loop, "invalid induction value or condition");
+
+    const natural = (initial, preheader, next, continuation) => continuation === latch ?
+        { initial, preheader, next } : null;
+    const counter_sources = natural(...phi.slice(2)) || natural(...phi.slice(4), ...phi.slice(2, 4));
+    bounded(counter_sources && constants.get(counter_sources.initial) === 0 &&
+        labels.get(counter_sources.preheader) < header_at, "expected a counter initialized to zero outside the loop");
+    const [increment_at, advance] = def(counter_sources.next, OP.IADD);
+    bounded(advance.length === 4 && advance[0] === phi[0] && owners[increment_at] === latch &&
+        (advance[2] === counter && constants.get(advance[3]) === 1 ||
+            advance[3] === counter && constants.get(advance[2]) === 1), "expected a unit increment in the continuation");
+
+    let cap = constants.get(limit);
+    if(cap === undefined)
+    {
+        // A runtime limit is accepted only as min(runtimeValue, knownCap).
+        const [select_at, select] = def(limit, OP.SELECT);
+        const [check_at, range] = def(select[2], OP.ULESS_THAN);
+        bounded(select.length === 5 && range.length === 4 && select[0] === phi[0] &&
+            select[3] === range[2] && select[4] === range[3] && check_at < select_at && select_at < header_at,
+        "expected an unsigned runtime limit clamped before entering the loop");
+        cap = constants.get(select[4]);
+    }
+    bounded(cap <= MAX_LOOP_ITERATIONS, "limit exceeds " + MAX_LOOP_ITERATIONS);
+
+    let initial_edges = 0, back_edges = 0;
+    for(const { at, op, target } of edges)
+    {
+        const target_at = labels.get(target);
+        if(target === header && op === OP.BRANCH)
+        {
+            const from = owners[at];
+            if(from === counter_sources.preheader && at < header_at)
+            {
+                initial_edges++;
+                continue;
+            }
+            if(from === latch && at > increment_at)
+            {
+                back_edges++;
+                continue;
+            }
+        }
+        bounded(target_at > at && (at >= header_at && at < merge_at ||
+            target_at < header_at || target_at >= merge_at), "additional loop entry or back edge");
+    }
+    bounded(initial_edges === 1 && back_edges === 1, "expected one entry edge and one back edge");
+    return cap;
+}
+
 /** Specialize and validate the subset before reporting pipeline creation success. */
 export function prepare_serial_compute(bytes, entry, specialization, set_count)
 {
@@ -78,9 +172,11 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
     check(set_count >= 0 && set_count < 4, "no bind group available for virtual dispatch dimensions");
     const instructions = [];
     const spec_ids = new Map(), constants = new Map(), composites = new Map(), labels = new Map();
+    const owners = [];
     const uints = new Set(), scalars = new Set(), arrays = new Set(), blocks = new Set(), block_pointers = new Set();
     const sets = new Map(), bindings = new Map(), storage_buffers = new Set(), strides = new Set(), zero_offsets = new Set();
-    let builtin_size, local_size, local_size_id, mode_entry, entry_id, function_id;
+    let builtin_size, local_size, local_size_id, mode_entry, entry_id, function_id, owner;
+    let control_barriers = 0;
     let memory_model = false;
 
     for(let at = 5; at < words.length;)
@@ -99,7 +195,9 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
         {
             check(!labels.has(args[0]), "duplicate label");
             labels.set(args[0], instructions.length - 1);
+            owner = args[0];
         }
+        owners.push(owner);
     }
 
     const code = words.slice(0, 5);
@@ -108,16 +206,16 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
         check(constants.has(id), "unresolved integer constant " + id);
         return constants.get(id);
     };
-    const semantics = (scope, mask, needed) => {
+    const semantics = (scope, mask, needed, control_barrier = false) => {
         const bits = constant(mask), ordering = bits & 14;
-        check(constant(scope) === 1 && (bits & ~0x604E) === 0 &&
+        check((constant(scope) === 1 || control_barrier && constant(scope) === 2) && (bits & ~0x604E) === 0 &&
             (ordering === 0 || ordering === 2 || ordering === 4 || ordering === 8) &&
             (!needed || ordering) && (!bits || (bits & 64) !== 0) &&
             (!(bits & 0x2000) || ordering === 4 || ordering === 8) &&
             (!(bits & 0x4000) || ordering === 2 || ordering === 8), "unsupported scope or memory semantics");
     };
 
-    for(const [index, [op, w]] of instructions.entries())
+    for(const [op, w] of instructions)
     {
         if(DEBUG.has(op)) continue;
         if(ATOMICS.has(op))
@@ -242,6 +340,11 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
                 append(op, w.slice(0, operands));
                 continue;
             }
+            case OP.CONTROL_BARRIER:
+                check(w.length === 3 && constant(w[0]) === 2, "expected a Workgroup execution-scope control barrier");
+                semantics(w[1], w[2], true, true);
+                control_barriers++;
+                continue;
             case OP.MEMORY_BARRIER:
                 check(w.length === 2, "invalid memory barrier");
                 semantics(w[0], w[1], true);
@@ -250,14 +353,11 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
                 check(function_id === undefined && w.length === 4, "expected one function");
                 function_id = w[1];
                 break;
+            case OP.LOOP_MERGE:
             case OP.SELECTION_MERGE:
             case OP.BRANCH:
-            case OP.BRANCH_CONDITIONAL: {
-                const targets = op === OP.BRANCH_CONDITIONAL ? w.slice(1, 3) : w.slice(0, 1);
-                check(targets.length === (op === OP.BRANCH_CONDITIONAL ? 2 : 1) &&
-                    targets.every(label => labels.get(label) > index), "control flow must branch forward");
+            case OP.BRANCH_CONDITIONAL:
                 break;
-            }
             default:
                 check(SIMPLE.has(op), "unsupported instruction " + op);
                 break;
@@ -269,6 +369,9 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
         local_size_id ? local_size_id.map(constant) : local_size;
     check(dimensions?.length === 3 && dimensions.every(size => size > 0) && dimensions.reduce((a, b) => a * b) <= 256,
         "virtual workgroup size exceeds 256 invocations");
+    check(!control_barriers || dimensions.every(size => size === 1),
+        "Workgroup control barriers require a single invocation per virtual workgroup");
+    const loop_iterations = loop_budget(instructions, labels, owners, constants, uints);
     const locations = new Set();
     for(const id of storage_buffers)
     {
@@ -282,5 +385,5 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
     let at = 5;
     while((code[at] & 0xFFFF) !== OP.ENTRY_POINT) at += code[at] >>> 16;
     code.splice(at + (code[at] >>> 16), 0, 6 << 16 | OP.EXECUTION_MODE, entry_id, 17, ...dimensions);
-    return { code, workgroup: dimensions, max_invocations: Math.min(32768, Math.floor(4000000 / instructions.length)) };
+    return { code, workgroup: dimensions, max_invocations: Math.min(32768, Math.floor(4000000 / (instructions.length * (1 + loop_iterations)))) };
 }

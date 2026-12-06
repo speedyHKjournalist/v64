@@ -26,6 +26,8 @@ void *memcpy(void *, const void *, size_t);
 int memcmp(const void *, const void *, size_t);
 int strcmp(const char *, const char *);
 int fflush(void *);
+int setvbuf(void *, char *, int, size_t);
+extern void *stdout;
 
 // the start: what musl's crt1 does
 int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void));
@@ -54,7 +56,9 @@ static int dynamic_rendering;
 static const void *flat_next;
 static VkPhysicalDeviceMemoryProperties memory_properties;
 static int failures;
-static int timeline_semaphores;
+static int timeline_semaphores, address_probe, host_copy_probe, transfer_queue_probe;
+static uint32_t transfer_family;
+static VkQueue transfer_queue;
 static uint32_t requested_api = VK_API_VERSION_1_1;
 static char failure[256];
 
@@ -88,8 +92,34 @@ static int setup(void)
     }
     vkGetPhysicalDeviceMemoryProperties(physical, &memory_properties);
     float priority = 1;
-    VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = 0,
-        .queueCount = 1, .pQueuePriorities = &priority };
+    VkDeviceQueueCreateInfo queue_info[2] = {{ .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = 0,
+        .queueCount = 1, .pQueuePriorities = &priority }};
+    if(transfer_queue_probe)
+    {
+        uint32_t families = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties2(physical, &families, 0);
+        VkQueueFamilyProperties2 *properties = calloc(families, sizeof *properties);
+        if(!properties || !families) return 1;
+        for(uint32_t i = 0; i < families; i++) properties[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
+        vkGetPhysicalDeviceQueueFamilyProperties2(physical, &families, properties);
+        const VkQueueFlags graphics_transfer = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT;
+        if((properties[0].queueFamilyProperties.queueFlags & graphics_transfer) != graphics_transfer)
+        { printf("MULTIQUEUE missing graphics and transfer family\n"); free(properties); return 1; }
+        for(uint32_t i = 1; i < families; i++)
+        {
+            if(properties[i].queueFamilyProperties.queueCount && properties[i].queueFamilyProperties.queueFlags & VK_QUEUE_TRANSFER_BIT)
+            {
+                transfer_family = i;
+                break;
+            }
+        }
+        free(properties);
+        if(transfer_family)
+        {
+            queue_info[1] = queue_info[0];
+            queue_info[1].queueFamilyIndex = transfer_family;
+        }
+    }
     const int core_timeline = requested_api >= VK_API_VERSION_1_2;
     const int core_dynamic = requested_api >= VK_API_VERSION_1_3;
     uint32_t extension_count = 0;
@@ -115,7 +145,7 @@ static int setup(void)
     }
 
     // Promoted features still have to be explicitly enabled on the device.
-    const char *enabled[4];
+    const char *enabled[8];
     uint32_t enabled_count = 0;
     void *chain = 0;
     VkPhysicalDeviceDynamicRenderingFeatures dynamic_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
@@ -130,6 +160,10 @@ static int setup(void)
         timeline_features.pNext = chain;
         chain = &timeline_features;
     }
+    VkPhysicalDeviceBufferDeviceAddressFeatures addr = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES };
+    if(address_probe) { addr.pNext = chain; chain = &addr; }
+    VkPhysicalDeviceHostImageCopyFeaturesEXT host_copy = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT };
+    if(host_copy_probe) { host_copy.pNext = chain; chain = &host_copy; }
     VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = chain };
     vkGetPhysicalDeviceFeatures2(physical, &features);
     dynamic_rendering = dynamic_features.dynamicRendering;
@@ -152,10 +186,34 @@ static int setup(void)
         timeline_features.pNext = chain;
         chain = &timeline_features;
     }
-    VkDeviceCreateInfo device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
+    if(address_probe)
+    {
+        if(!addr.bufferDeviceAddress) { printf("VKTEST bufferDeviceAddress unavailable\n"); return 1; }
+        addr.bufferDeviceAddressCaptureReplay = addr.bufferDeviceAddressMultiDevice = 0;
+        addr.pNext = chain;
+        chain = &addr;
+        enabled[enabled_count++] = "VK_KHR_buffer_device_address";
+    }
+    if(host_copy_probe)
+    {
+        if(!host_copy.hostImageCopy) { printf("VKTEST hostImageCopy unavailable\n"); return 1; }
+        host_copy.pNext = chain;
+        chain = &host_copy;
+        enabled[enabled_count++] = VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME;
+        enabled[enabled_count++] = VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME;
+        enabled[enabled_count++] = VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME;
+    }
+    VkDeviceCreateInfo device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = transfer_family ? 2 : 1, .pQueueCreateInfos = queue_info,
         .pNext = chain, .enabledExtensionCount = enabled_count, .ppEnabledExtensionNames = enabled };
     CHECK(vkCreateDevice(physical, &device_info, 0, &device));
     vkGetDeviceQueue(device, 0, 0, &queue);
+    if(transfer_family)
+    {
+        VkDeviceQueueInfo2 info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, .queueFamilyIndex = transfer_family };
+        vkGetDeviceQueue2(device, &info, &transfer_queue);
+        if(!transfer_queue || transfer_queue == queue) { printf("MULTIQUEUE missing independent queue handle\n"); return 1; }
+    }
     VkCommandPoolCreateInfo pool_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT };
     CHECK(vkCreateCommandPool(device, &pool_info, 0, &pool));
@@ -173,12 +231,19 @@ static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want)
 
 typedef struct { VkBuffer buffer; VkDeviceMemory memory; uint8_t *map; VkDeviceSize size; } Buffer;
 
-static Buffer buffer(VkDeviceSize size, int host)
+static Buffer buffer_with_sharing(VkDeviceSize size, int host, uint32_t family)
 {
     Buffer b = { .size = size };
     VkBufferCreateInfo info = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT };
+    const uint32_t families[] = { 0, family };
+    if(family)
+    {
+        info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+        info.queueFamilyIndexCount = 2;
+        info.pQueueFamilyIndices = families;
+    }
     vkCreateBuffer(device, &info, 0, &b.buffer);
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device, b.buffer, &req);
@@ -189,6 +254,11 @@ static Buffer buffer(VkDeviceSize size, int host)
     vkBindBufferMemory(device, b.buffer, b.memory, 0);
     if(host) vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, (void **)&b.map);
     return b;
+}
+
+static Buffer buffer(VkDeviceSize size, int host)
+{
+    return buffer_with_sharing(size, host, 0);
 }
 
 static void buffer_free(Buffer *b)
@@ -222,16 +292,21 @@ static void image_free(Image *i)
     vkFreeMemory(device, i->memory, 0);
 }
 
-static VkCommandBuffer begin(void)
+static VkCommandBuffer begin_on(VkCommandPool command_pool)
 {
     VkCommandBuffer cb;
-    VkCommandBufferAllocateInfo info = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
+    VkCommandBufferAllocateInfo info = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = command_pool,
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
     vkAllocateCommandBuffers(device, &info, &cb);
     VkCommandBufferBeginInfo begin_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     vkBeginCommandBuffer(cb, &begin_info);
     return cb;
+}
+
+static VkCommandBuffer begin(void)
+{
+    return begin_on(pool);
 }
 
 /** end, submit, wait for the fence */
@@ -1593,8 +1668,17 @@ static const struct { const char *name; int (*run)(void); } TESTS[] = {
     { "dynamic-rendering", test_dynamic_rendering },
 };
 
+#include "vktest_address.h"
+#include "vktest_descriptor.h"
+#include "vktest_host_copy.h"
+#include "vktest_transfer_queue.h"
+
 int main(int argc, char **argv, char **envp)
 {
+    if(argc == 2 && !strcmp(argv[1], "--descriptor-pressure")) return descriptor_pressure();
+    if(argc == 2 && !strcmp(argv[1], "--address-snapshot")) { address_probe = 1; setvbuf(stdout, 0, 2, 0); return address_snapshot(); }
+    if(argc == 2 && !strcmp(argv[1], "--host-image-copy")) { host_copy_probe = 1; return host_image_copy(); }
+    if(argc == 2 && !strcmp(argv[1], "--transfer-queue")) { transfer_queue_probe = 1; return test_transfer_queue(); }
     // ("list": the tests' names, one a line, without a device)
     if(argc == 2 && !strcmp(argv[1], "list"))
     {

@@ -482,10 +482,10 @@ Venus.prototype.command = function(ctx, r)
     {
         // Mesa can create pipelines asynchronously. The experimental path
         // must surface rejection even when the driver requested no VkResult.
-        if(args.experimental_serial_compute_error)
+        if(args.experimental_pipeline_error)
         {
             this.note_result(name, args);
-            throw new Error(args.experimental_serial_compute_error);
+            throw new Error(args.experimental_pipeline_error);
         }
         return wait;
     }

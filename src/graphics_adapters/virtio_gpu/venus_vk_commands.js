@@ -6,10 +6,12 @@
 // semaphores and fence signal. One renderer queue runs everything in order,
 // so binary semaphores need no wait.
 
+import { bind_address_space } from "./venus_address.js";
 import { VX } from "../renderer_protocol.js";
 import { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_EVENT_SET, VK_EVENT_RESET, VK_ERROR_FEATURE_NOT_PRESENT,
     REMAINING, QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM } from "./venus_device_info.js";
 import { lo, hi, range_size } from "./venus_vk_resources.js";
+import { track_host_copy_layout } from "./venus_vk_host_copy.js";
 
 const STYPE_SEMAPHORE_TYPE_CREATE_INFO = 1000207002;
 const STYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003;
@@ -268,7 +270,11 @@ export const COMMAND_HANDLERS = {
     "vkImportSemaphoreResourceMESA": function(vk, ctx, a)
     {
         const info = a.pImportSemaphoreResourceInfo, semaphore = info && ctx.objects.get(info.semaphore);
-        if(semaphore && !semaphore.timeline) semaphore.signaled = true;
+        if(semaphore && !semaphore.timeline)
+        {
+            semaphore.signaled = true;
+            if(ctx.objects.get(a.device)?.independent_queues) vk.wake();
+        }
         return null;
     },
 
@@ -394,7 +400,7 @@ export function command_state()
     return {
         // the render pass: { pass, framebuffer, subpass, clears, used: Set of attachments }
         pass: null,
-        // the bound descriptor sets, by bind point: group -> [set, dynamic offsets]
+        // the bound descriptor sets, by bind point: group -> resolved storage ranges
         sets: [new Map(), new Map()],
         // the transform feedback buffers: [memory, offset, size] by binding
         xfb: [],
@@ -492,11 +498,11 @@ function begin_subpass(vk, ctx, p)
 /**
  * SET_BIND_GROUP of a descriptor set: its descriptors resolved to the
  * renderer's objects; dynamic offsets from `dynamic` in binding order.
- * Storage buffers the shaders may write are noted by `write`.
+ * Return the resolved ranges that storage buffers may write.
  */
-function bind_set(vk, ctx, bind_point, group, set, dynamic, storage)
+function bind_set(vk, ctx, bind_point, group, set, dynamic)
 {
-    const words = [];
+    const words = [], storage = [];
     const keys = [...set.descriptors.keys()].sort((p, q) => p - q);
     let d_index = 0;
     for(const key of keys)
@@ -506,9 +512,9 @@ function bind_set(vk, ctx, bind_point, group, set, dynamic, storage)
         let rid = 0, sampler = 0, offset = 0, size = 0;
         if(d.type === UNIFORM_BUFFER || d.type === STORAGE_BUFFER || d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC)
         {
+            const extra = d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC ? dynamic[d_index++] || 0 : 0;
             const buffer = ctx.objects.get(d.buffer);
             if(!buffer || !buffer.memory) continue;
-            const extra = d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC ? dynamic[d_index++] || 0 : 0;
             rid = buffer.memory.rid;
             offset = buffer.offset + d.offset + extra;
             size = range_size(buffer, d.offset, d.range);
@@ -523,6 +529,7 @@ function bind_set(vk, ctx, bind_point, group, set, dynamic, storage)
         words.push(binding, element, d.type, rid, sampler, lo(offset), hi(offset), size >>> 0);
     }
     vk.vx.command(VX.SET_BIND_GROUP, [group | bind_point << 16, words.length / 8, ...words]);
+    return storage;
 }
 
 /**
@@ -545,15 +552,9 @@ export function translate(vk, ctx, commands, state)
     const cb = state.cb || (state.cb = command_state());
     /** before a draw or dispatch: the storage buffers of the bound sets are the GPU's to write */
     const storage_writes = bind_point => {
-        for(const [, [set, dynamic]] of cb.sets[bind_point])
+        for(const ranges of cb.sets[bind_point].values())
         {
-            const storage = [];
-            for(const d of set.descriptors.values())
-            {
-                if(d.type !== STORAGE_BUFFER && d.type !== STORAGE_BUFFER_DYNAMIC) continue;
-                const buffer = ctx.objects.get(d.buffer);
-                if(buffer && buffer.memory) write(buffer.memory, buffer.offset + d.offset, range_size(buffer, d.offset, d.range));
-            }
+            for(const [memory, offset, size] of ranges) write(memory, offset, size);
         }
     };
     /** a query the submission touches: its result comes back before the fence */
@@ -619,7 +620,11 @@ export function translate(vk, ctx, commands, state)
             case "vkCmdBindPipeline":
             {
                 const pipeline = ctx.objects.get(a.pipeline);
-                if(pipeline) vx.command(VX.BIND_PIPELINE, [pipeline.rid]);
+                if(pipeline)
+                {
+                    if(pipeline.bind_point === 1) cb.address_device = pipeline.address_device;
+                    vx.command(VX.BIND_PIPELINE, [pipeline.rid]);
+                }
                 break;
             }
             case "vkCmdBindDescriptorSets":
@@ -632,8 +637,13 @@ export function translate(vk, ctx, commands, state)
                     const count = [...set.descriptors.values()].filter(d => d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC).length;
                     const mine = dynamic.slice(0, count);
                     dynamic = dynamic.slice(count);
-                    cb.sets[point].set(a.firstSet + k, [set, mine]);
-                    bind_set(vk, ctx, point, a.firstSet + k, set, mine, []);
+                    const storage = bind_set(vk, ctx, point, a.firstSet + k, set, mine);
+                    cb.sets[point].set(a.firstSet + k, storage);
+                    if(vk.experimental_address && point === 1)
+                    {
+                        if(!cb.address_sets) cb.address_sets = new Map();
+                        cb.address_sets.set(a.firstSet + k, set);
+                    }
                 });
                 break;
             }
@@ -707,11 +717,13 @@ export function translate(vk, ctx, commands, state)
                 break;
             }
             case "vkCmdDispatch":
+                if(cb.address_device) bind_address_space(vk, ctx, cb.address_device, cb, write);
                 storage_writes(1);
                 vx.command(VX.DISPATCH, [a.groupCountX, a.groupCountY, a.groupCountZ]);
                 break;
             case "vkCmdDispatchIndirect":
             {
+                if(cb.address_device) bind_address_space(vk, ctx, cb.address_device, cb, write);
                 const place = at(ctx, a.buffer, a.offset);
                 if(!place) break;
                 storage_writes(1);
@@ -948,11 +960,19 @@ export function translate(vk, ctx, commands, state)
                 write(dst[0], dst[1], a.stride * (a.queryCount - 1) + size);
                 break;
             }
-            // (one queue, in order: barriers and event waits are kept already)
+            // The queue executes in order. Retain layout changes for host copies.
             case "vkCmdPipelineBarrier":
-            case "vkCmdPipelineBarrier2":
             case "vkCmdWaitEvents":
+                for(const barrier of a.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
+                break;
+            case "vkCmdPipelineBarrier2":
+                for(const barrier of a.pDependencyInfo?.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
+                break;
             case "vkCmdWaitEvents2":
+                for(const info of a.pDependencyInfos || [])
+                {
+                    for(const barrier of info.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
+                }
                 break;
             default:
                 vk.warn_once(name, name + " is not done yet");

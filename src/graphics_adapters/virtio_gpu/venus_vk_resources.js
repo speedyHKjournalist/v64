@@ -5,6 +5,7 @@
 // writes comes back before the submission completes. A VkBuffer is a range
 // of its memory; a VkImage is a texture of its own (its memory only counts).
 
+import { buffer_address, reserve_address_slot } from "./venus_address.js";
 import { VX } from "../renderer_protocol.js";
 import * as INFO from "./venus_device_info.js";
 import { VK_SUCCESS, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_FORMAT_NOT_SUPPORTED, VK_ERROR_INVALID_EXTERNAL_HANDLE,
@@ -139,8 +140,10 @@ export const RESOURCE_HANDLERS = {
     {
         const info = a.pAllocateInfo;
         const type = info.memoryTypeIndex, size = info.allocationSize;
+        let addressable = false;
         for(let s = info.pNext; s; s = s.pNext)
         {
+            if(s.sType === 1000060000 && (s.flags & 2)) addressable = true;
             // (a dma-buf: its virtio-gpu resource, whose GX surface the image
             // bound to it becomes; no GPU buffer of its own)
             if(s.sType !== STYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA) continue;
@@ -155,8 +158,14 @@ export const RESOURCE_HANDLERS = {
         const host = type !== INFO.MEMORY_DEVICE_LOCAL;
         const heap = host ? vk.host_visible_size : 1 << 30;
         if((host ? vk.host_allocated : vk.device_allocated) + size > heap) { a.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY; return null; }
-        if(host) vk.host_allocated += size; else vk.device_allocated += size;
         const memory = new Memory(vk.new_rid(), size, type);
+        const device = ctx.objects.get(a.device);
+        if(addressable && device?.experimental_address && !reserve_address_slot(ctx, device, memory))
+        {
+            a.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            return null;
+        }
+        if(host) vk.host_allocated += size; else vk.device_allocated += size;
         vk.vx.command(VX.MEMORY_CREATE, [memory.rid, lo(align(size, 4)), hi(align(size, 4))]);
         ctx.objects.set(a.pMemory, memory);
         a.ret = VK_SUCCESS;
@@ -205,6 +214,12 @@ export const RESOURCE_HANDLERS = {
     "vkInvalidateMappedMemoryRanges": function(vk, ctx, a) { a.ret = VK_SUCCESS; return null; },
 
     // Buffers
+
+    "vkGetBufferDeviceAddress": function(vk, ctx, a)
+    {
+        a.ret = buffer_address(ctx.objects.get(a.device), ctx.objects.get(a.pInfo.buffer));
+        return null;
+    },
 
     "vkCreateBuffer": function(vk, ctx, a)
     {
@@ -276,12 +291,23 @@ export const RESOURCE_HANDLERS = {
     "vkCreateImage": function(vk, ctx, a)
     {
         const info = a.pCreateInfo;
-        if(!INFO.image_format_properties(info.format, info.imageType, info.tiling, info.usage, info.flags))
+        const host_copy = ctx.objects.get(a.device)?.experimental_host_image_copy;
+        const props = INFO.image_format_properties(info.format, info.imageType, info.tiling, info.usage, info.flags, host_copy);
+        if(!props || info.usage & INFO.HOST_TRANSFER_USAGE &&
+            (info.samples !== 1 || info.initialLayout !== 0 || info.extent.depth !== 1 ||
+                info.extent.width < 1 || info.extent.height < 1 || info.arrayLayers < 1 || info.mipLevels < 1 ||
+                info.extent.width > props.maxExtent.width || info.extent.height > props.maxExtent.height ||
+                info.arrayLayers > props.maxArrayLayers || info.mipLevels > 1 + Math.floor(Math.log2(Math.max(info.extent.width, info.extent.height)))))
         {
             a.ret = VK_ERROR_FORMAT_NOT_SUPPORTED;
             return null;
         }
         const image = image_of(vk.new_rid(), info);
+        if(info.usage & INFO.HOST_TRANSFER_USAGE)
+        {
+            image.device = a.device;
+            image.host_layouts = new Uint32Array(image.mips * image.layers).fill(info.initialLayout);
+        }
         for(let s = info.pNext; s; s = s.pNext)
         {
             // (the layout the guest's buffer has, for vkGetImageSubresourceLayout)

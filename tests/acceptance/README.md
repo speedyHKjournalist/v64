@@ -8,6 +8,7 @@ limitations. They are historical evidence; they do not replace a fresh test run.
 - [NV40 acceptance](nv40/)
 - [Venus P0 guest baseline](venus/p0-baseline.json) and [Vulkan capability inventory](venus/README.md)
 - [Venus P1 WebGPU feasibility probes](venus/p1-feasibility.json)
+- [Venus P1 feasibility review, descriptor resource limits and guest results](venus/p1-review.json)
 - [Venus device-scope acquire/release prototypes and guest CTS results](venus/p1-device-scope.json)
 - [Site-specific acceptance and image deployments](../../../retro-gaming-site/tests/acceptance/)
 

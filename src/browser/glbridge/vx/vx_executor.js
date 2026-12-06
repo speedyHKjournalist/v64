@@ -113,6 +113,7 @@
             this.formats = options.formats || global.V86VenusFormats || {};
             /** a pipeline's buffers' least binding sizes (group << 16 | binding), by its groups (which its variants share) */
             this.bindingSizes = new WeakMap();
+            this.descriptorMappings = new WeakMap();
             // { surface(sid) }: GX's surfaces, for images Venus imports from virtio-gpu resources
             this.peer = options.peer || null;
             this.objects = new Map();
@@ -740,11 +741,9 @@
         swizzleCopies(p, point) {
             const stale = [];
             for (const [group, used] of p.groups) {
-                const contents = this.state.groups[point].get(group);
-                if (!contents) continue;
                 for (const [binding, kind] of used) {
                     if (group === p.push && binding === PUSH_BINDING || samplerBinding(binding) || !/^texture/.test(kind) || kind === "storage-texture") continue;
-                    const d = contents.descriptors.get(descriptorKey(binding));
+                    const d = this.boundDescriptor(p, point, group, binding);
                     const v = d && this.objects.get(d.rid);
                     if (!v || v.kind !== "view") continue;
                     const mode = copyMode(v, kind);
@@ -1524,9 +1523,10 @@
          * the uniform buffers (group << 16 | binding) that are read-only
          * storage buffers in it (spilledUniforms)
          */
-        translateNow(shader, push, flags, storage = [], wraps = []) {
+        translateNow(shader, push, flags, storage = [], wraps = [], mapping = null, reflect = false) {
             const key = String(push) + (flags ? ":f" + flags : "") + (storage.length ? ":" + storage.join(",") : "") +
-                (wraps.length ? ":w" + wraps.flat().join(",") : "");
+                (wraps.length ? ":w" + wraps.flat().join(",") : "") +
+                (mapping ? ":m" + [mapping.entry, mapping.bank, mapping.uniformBank, ...mapping.slots].join(",") : "") + (reflect ? ":r" : "");
             let t = shader.translations.get(key);
             if (t) return t;
             const naga = this.naga;
@@ -1537,9 +1537,14 @@
             // (integer images' samplers' address modes: pairs of the image's group << 16 | binding, the modes)
             const wrapList = wraps.length ? naga.vx_alloc(wraps.length * 8) : 0;
             if (wrapList) new Uint32Array(naga.memory.buffer, wrapList, wraps.length * 2).set(wraps.flat());
+            const slotBytes = mapping ? mapping.slots.length * 4 : 0;
+            const slots = slotBytes ? naga.vx_alloc(slotBytes) : 0;
+            if (slots) new Uint32Array(naga.memory.buffer, slots, mapping.slots.length).set(mapping.slots);
             let out;
             try {
-                out = naga.vx_translate(input, shader.spirv.length, push, PUSH_BINDING, flags, list, storage.length, wrapList, wraps.length);
+                out = mapping ? naga.vx_translate_mapped(input, shader.spirv.length, push, PUSH_BINDING, flags, wrapList, wraps.length,
+                    mapping.entry, mapping.bank, mapping.uniformBank ? 1 : 0, slots, mapping.slots.length / 3) :
+                    naga.vx_translate(input, shader.spirv.length, push, PUSH_BINDING, flags, list, storage.length, wrapList, wraps.length);
             } catch (error) {
                 // (a panic: a fresh instance next time)
                 this.naga = null;
@@ -1548,13 +1553,14 @@
             naga.vx_free(input, shader.spirv.length);
             if (list) naga.vx_free(list, storage.length * 4);
             if (wrapList) naga.vx_free(wrapList, wraps.length * 8);
+            if (slots) naga.vx_free(slots, slotBytes);
             const length = new DataView(naga.memory.buffer).getUint32(out, true);
             const text = new TextDecoder().decode(new Uint8Array(naga.memory.buffer, out + 4, length));
             naga.vx_free(out, length + 4);
             t = JSON.parse(text);
             // (derivatives in non-uniform control flow: SPIR-V allows them, WGSL by default not)
             if (!t.error) t.wgsl = "diagnostic(off, derivative_uniformity);\n" + t.wgsl;
-            if (!t.error) t.module = this.device.createShaderModule({ code: t.wgsl });
+            if (!t.error && !reflect) t.module = this.device.createShaderModule({ code: t.wgsl });
             shader.translations.set(key, t);
             return t;
         }
@@ -1571,6 +1577,12 @@
                 constants[id] = type === "bool" ? (v ? 1 : 0) : type === "i32" ? v | 0 : type === "u32" ? v >>> 0 : f32(v);
             }
             return { module: t.module, entryPoint: entry ? entry.name : stage.entry, constants, entry };
+        }
+
+        pipelineTranslation(p, shader, stage, flags, wraps = []) {
+            const mapping = this.descriptorMappings.get(p.groups);
+            return mapping ? this.translateNow(shader, p.desc.set_count, flags, [], wraps, mapping.stages.get(stage)) :
+                this.translateNow(shader, p.push, flags, p.storage, wraps);
         }
 
         /**
@@ -1592,8 +1604,109 @@
             return [...spilled].sort((a, b) => a - b);
         }
 
+        storageBindingLimit(stage) {
+            const limits = this.device.limits;
+            return (stage === 16 ? limits.maxStorageBuffersInFragmentStage : stage === 1 ?
+                limits.maxStorageBuffersInVertexStage : undefined) ?? limits.maxStorageBuffersPerShaderStage;
+        }
+
+        spillExceedsStorageLimit(translations, spilled) {
+            return translations.some(([t, stage]) => {
+                const entry = t.entries.find(e => e.name === stage.entry) || t.entries[0];
+                const count = entry?.bindings.filter(([group, binding, kind]) =>
+                    kind === "storage" || kind === "storage-rw" || spilled.includes(group << 16 | binding)).length ?? 0;
+                return count > this.storageBindingLimit(stage.stage);
+            });
+        }
+
+        /** Assign one host slot per live descriptor, plus one read-only bank for push and overflow. */
+        planDescriptorMapping(p, translations) {
+            const limits = this.device.limits;
+            const pushKey = p.desc.set_count << 16 | PUSH_BINDING;
+            const bank = p.push << 16 | PUSH_BINDING;
+            const bindings = new Map(), packed = new Set();
+            const entries = translations.map(([t, stage]) => {
+                const index = t.entries.findIndex(entry => entry.name === stage.entry);
+                if (index < 0) throw new Error("missing descriptor mapping shader entry");
+                const entry = t.entries[index];
+                const uniforms = [];
+                for (const [set, binding, kind, size] of entry.bindings) {
+                    const key = set << 16 | binding;
+                    if (key === pushKey) packed.add(key);
+                    else if (set >= p.desc.set_count || binding >= ELEMENTS_END) throw new Error("shader binding is outside the supported descriptor layout");
+                    else if (kind === "uniform") uniforms.push(key);
+                    const previous = bindings.get(key);
+                    if (previous && previous.kind !== kind) throw new Error("inconsistent descriptor kind between shader stages");
+                    bindings.set(key, { key, kind, size: Math.max(size, previous?.size || 0) });
+                }
+                return { index, entry, stage, uniforms };
+            });
+            // Retain the largest blocks as direct bindings to minimize
+            // both copy traffic and the bytes in the packed bank.
+            for (const { uniforms } of entries) {
+                uniforms.sort((a, b) => bindings.get(b).size - bindings.get(a).size || a - b);
+                for (const key of uniforms.slice(limits.maxUniformBuffersPerShaderStage)) packed.add(key);
+            }
+            const stageStorage = ({ entry }) => entry.bindings.filter(([set, binding, kind]) =>
+                !packed.has(set << 16 | binding) && (kind === "storage" || kind === "storage-rw")).length;
+            const hasBank = ({ entry }) => entry.bindings.some(([set, binding]) => packed.has(set << 16 | binding));
+            const pressure = entries.find(e => stageStorage(e) + Number(hasBank(e)) > this.storageBindingLimit(e.stage.stage));
+            const uniformBank = !!pressure && stageStorage(pressure) === this.storageBindingLimit(pressure.stage.stage) && hasBank(pressure);
+            if (pressure && !uniformBank)
+                throw new Error("descriptor mapping exceeds the host " + pressure.entry.stage + " storage binding limit");
+            if (uniformBank) {
+                for (const { uniforms } of entries) {
+                    for (const key of uniforms.slice(limits.maxUniformBuffersPerShaderStage - 1)) packed.add(key);
+                }
+            }
+            const hostToLogical = new Map(), members = [], next = new Uint32Array(limits.maxBindGroups);
+            let size = 0;
+            for (const [key, entry] of [...bindings].sort(([a], [b]) => a - b)) {
+                if (packed.has(key)) {
+                    const push = key === pushKey;
+                    if (!entry.size || push && entry.size > Math.min(256, p.desc.push_size)) throw new Error("invalid descriptor bank block size");
+                    entry.offset = align(size, 16);
+                    entry.host = bank;
+                    size = entry.offset + entry.size;
+                    members.push({ set: key >>> 16, binding: key & 0xffff, offset: entry.offset, size: entry.size, push });
+                } else {
+                    const group = (key >>> 16) % limits.maxBindGroups;
+                    const binding = 2 * next[group]++ + (key & 1);
+                    if (binding >= Math.min(PUSH_BINDING, limits.maxBindingsPerBindGroup))
+                        throw new Error("descriptor mapping exceeds the host bind group slot limit");
+                    entry.host = group << 16 | binding;
+                    entry.offset = 0xffffffff;
+                    hostToLogical.set(entry.host, key);
+                }
+            }
+            size = align(size, 16);
+            const byteLimit = Math.min(limits.maxBufferSize,
+                uniformBank ? limits.maxUniformBufferBindingSize : limits.maxStorageBufferBindingSize);
+            if (size > byteLimit) {
+                if (uniformBank)
+                    throw new Error("descriptor mapping needs " + (stageStorage(pressure) + 1) + " storage bindings in the " + pressure.entry.stage +
+                        " stage (host limit " + this.storageBindingLimit(pressure.stage.stage) + "). Its uniform bank needs " + size +
+                        " bytes (host limit " + byteLimit + ")");
+                throw new Error("descriptor bank exceeds the host storage binding size");
+            }
+            const stages = new Map();
+            for (const e of entries) {
+                const { index, entry, stage } = e;
+                const slots = [];
+                for (const [set, binding] of entry.bindings) {
+                    const source = bindings.get(set << 16 | binding);
+                    slots.push(source.key, source.host, source.offset);
+                }
+                if (stageStorage(e) + Number(!uniformBank && hasBank(e)) > this.storageBindingLimit(stage.stage))
+                    throw new Error("descriptor mapping exceeds the host " + entry.stage + " storage binding limit");
+                stages.set(stage, { entry: index, bank, uniformBank, slots });
+            }
+            return { stages, hostToLogical, members, size, uniformBank };
+        }
+
         async createPipeline(id, d) {
-            const push = pushGroup(d.set_count);
+            const mapped = d.set_count > this.device.limits.maxBindGroups;
+            const push = mapped ? this.device.limits.maxBindGroups - 1 : pushGroup(d.set_count);
             const p = { kind: "pipeline", desc: d, compute: d.kind === "compute", gpu: null, groups: new Map(), push,
                 bindGroups: new Map(), error: null, storage: [] };
             this.objects.set(id, p);
@@ -1611,11 +1724,32 @@
                 // (a fragment shader writing depth with no depth attachment: its depth output dropped)
                 const flagsOf = stage => stage.stage === 16 && !d.depth_format ? TRANSLATE.NO_DEPTH : 0;
                 let translations = [];
-                for (const [i, stage] of d.stages.entries()) translations.push([await this.translate(shaders[i], push, [], flagsOf(stage)), stage]);
+                const reflect = async () => {
+                    await this.loadNaga();
+                    return d.stages.map((stage, i) => [this.translateNow(shaders[i], d.set_count, flagsOf(stage), [], [], null, true), stage]);
+                };
+                if (mapped) {
+                    translations = await reflect();
+                } else {
+                    for (const [i, stage] of d.stages.entries()) translations.push([await this.translate(shaders[i], push, [], flagsOf(stage)), stage]);
+                }
                 for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
                 // (more uniform buffers than a stage has: some are storage, every stage translated so)
-                p.storage = this.spilledUniforms(translations);
-                if (p.storage.length) {
+                const spilled = mapped ? [] : this.spilledUniforms(translations);
+                if (mapped || spilled.length && this.spillExceedsStorageLimit(translations, spilled)) {
+                    if (d.discard || d.stages.some(stage => ![1, 16, 32].includes(stage.stage)))
+                        throw new Error("descriptor mapping requires a vertex, fragment or compute shader");
+                    if (!mapped && push !== d.set_count) {
+                        translations = await reflect();
+                        for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
+                    }
+                    if (translations.some(([t]) => t.captures)) throw new Error("mapped descriptors with transform feedback");
+                    p.push = this.device.limits.maxBindGroups - 1;
+                    const mapping = this.planDescriptorMapping(p, translations);
+                    this.descriptorMappings.set(p.groups, mapping);
+                    translations = d.stages.map((stage, i) => [this.pipelineTranslation(p, shaders[i], stage, flagsOf(stage)), stage]);
+                    for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
+                } else if ((p.storage = spilled).length) {
                     this.stats.spilledUniforms = (this.stats.spilledUniforms || 0) + 1;
                     translations = [];
                     for (const [i, stage] of d.stages.entries()) translations.push([await this.translate(shaders[i], push, p.storage, flagsOf(stage)), stage]);
@@ -1860,13 +1994,86 @@
             this.state.groups[point].set(group, { version: ++this.state.groupVersion, descriptors });
         }
 
+        logicalDescriptor(point, key) {
+            return this.state.groups[point].get(key >>> 16)?.descriptors.get(descriptorKey(key & 0xffff));
+        }
+
+        boundDescriptor(p, point, group, binding) {
+            const mapping = this.descriptorMappings.get(p.groups);
+            const key = group << 16 | binding;
+            const logical = mapping ? mapping.hostToLogical.get(key) : key;
+            return logical === undefined ? undefined : this.logicalDescriptor(point, logical);
+        }
+
+        /** Snapshot active read-only ranges in encoder order for this draw or dispatch. */
+        prepareDescriptorBank(p, point) {
+            const mapping = this.descriptorMappings.get(p.groups);
+            if (!mapping) return true;
+            const reject = reason => {
+                this.warn("descriptor-bank:" + reason, "descriptor mapping: " + reason);
+                return false;
+            };
+            const writes = new Map(), directReads = new Map();
+            for (const [group, slots] of p.groups) {
+                for (const [binding, kind] of slots) {
+                    const d = this.boundDescriptor(p, point, group, binding);
+                    const m = d && this.memory(d.rid);
+                    if (!m) continue;
+                    const accesses = kind === "storage-rw" ? writes : kind === "uniform" || kind === "storage" ? directReads : null;
+                    if (!accesses) continue;
+                    if (!accesses.has(m.buffer)) accesses.set(m.buffer, []);
+                    accesses.get(m.buffer).push([d.offset, d.offset + d.size]);
+                }
+            }
+            for (const [buffer, ranges] of writes) {
+                ranges.sort(([a], [b]) => a - b);
+                if (ranges.some(([offset], i) => i > 0 && offset < ranges[i - 1][1]))
+                    return reject("overlapping writable storage ranges");
+                const reads = directReads.get(buffer);
+                if (point === 0 && reads)
+                    return reject("a direct read-only binding shares a writable render buffer");
+                if (reads?.some(([a, b]) => ranges.some(([start, end]) => a < end && start < b)))
+                    return reject("a direct read-only binding overlaps writable storage");
+            }
+            if (!mapping.size) return true;
+            if (this.pass && (this.passInfo.occlusion || this.passDesc.colors.some(c => c && (c.store === 1 || c.resolve)) ||
+                this.passDesc.depth && (this.passDesc.depth.store === 1 || this.passDesc.depth.stencil_store === 1 || this.passDesc.depth.resolve)))
+                return reject("the current render pass cannot be suspended to populate the descriptor bank");
+            const copies = [];
+            for (const member of mapping.members) {
+                if (member.push) {
+                    copies.push({ member });
+                    continue;
+                }
+                const d = this.logicalDescriptor(point, member.set << 16 | member.binding);
+                const m = d && this.memory(d.rid);
+                if (!m || (d.type !== 6 && d.type !== 8) || d.offset % 4 || member.size % 4 ||
+                    member.size > d.size || d.offset + member.size > m.size)
+                    return reject("invalid packed uniform range");
+                if (writes.get(m.buffer)?.some(([start, end]) => d.offset < end && start < d.offset + member.size))
+                    return reject("a packed uniform overlaps writable storage");
+                copies.push({ member, source: m.buffer, offset: d.offset });
+            }
+            const resume = !!this.pass;
+            this.endPass();
+            const encoder = this.encoder();
+            const usage = mapping.uniformBank ? BUFFER.UNIFORM : BUFFER.STORAGE;
+            const bank = this.scratch(mapping.size, usage | BUFFER.COPY_DST);
+            for (const { member, source, offset } of copies) {
+                const input = source || this.staging(this.state.push.subarray(0, member.size));
+                encoder.copyBufferToBuffer(input, offset || 0, bank, member.offset, member.size);
+            }
+            mapping.buffer = bank;
+            if (resume) this.resumePass();
+            return true;
+        }
+
         /** The buffers a compute pipeline's bind groups bind as writable storage */
         writableBuffers(p) {
             const writable = new Set();
             for (const [group, used] of p.groups) {
-                const contents = this.state.groups[1].get(group);
                 for (const [binding, kind] of used) {
-                    const d = kind === "storage-rw" && contents && contents.descriptors.get(descriptorKey(binding));
+                    const d = kind === "storage-rw" && this.boundDescriptor(p, 1, group, binding);
                     const m = d && this.memory(d.rid);
                     if (m) writable.add(m.buffer);
                 }
@@ -1884,24 +2091,28 @@
             const used = p.groups.get(group);
             if (!used) return null;
             const isPush = group === p.push;
+            const mapping = this.descriptorMappings.get(p.groups);
             const contents = this.state.groups[point].get(group);
             const aliased = writable && [...used].some(([binding, kind]) => {
-                const d = (kind === "uniform" || kind === "storage") && contents && contents.descriptors.get(descriptorKey(binding));
+                const d = (kind === "uniform" || kind === "storage") && this.boundDescriptor(p, point, group, binding);
                 const m = d && this.memory(d.rid);
                 return m && writable.has(m.buffer);
             });
-            const key = (contents ? contents.version : 0) + (isPush ? ":" + this.state.pushOffset : "") + ":" + (this.swizzleEpoch || 0);
+            const key = (mapping ? this.state.groupVersion : contents ? contents.version : 0) +
+                (isPush ? ":" + this.state.pushOffset : "") + ":" + (this.swizzleEpoch || 0);
             let bg = p.bindGroups.get(group);
-            const substituted = !!this.substitutes;
+            const substituted = !!this.substitutes || !!(mapping && isPush && mapping.size);
             if (bg && bg.key === key && !aliased && !substituted) return bg.group;
             const entries = [];
             const sizes = this.bindingSizes.get(p.groups);
             for (const [binding, kind] of used) {
                 if (isPush && binding === PUSH_BINDING) {
-                    entries.push({ binding, resource: { buffer: this.pushBuffer, offset: this.state.pushOffset, size: 256 } });
+                    const resource = mapping ? { buffer: mapping.buffer, size: mapping.size } :
+                        { buffer: this.pushBuffer, offset: this.state.pushOffset, size: 256 };
+                    entries.push({ binding, resource });
                     continue;
                 }
-                const d = contents && contents.descriptors.get(descriptorKey(binding));
+                const d = this.boundDescriptor(p, point, group, binding);
                 if (!d) { this.warn("unbound" + group + ":" + binding, "group " + group + " binding " + binding + " has nothing bound"); return null; }
                 if (samplerBinding(binding) || kind === "sampler" || kind === "sampler-comparison") {
                     const s = this.objects.get(samplerBinding(binding) ? d.sampler : d.sampler || d.rid);
@@ -1979,7 +2190,7 @@
             if (p.vertexVariants.has(flags)) return p.vertexVariants.get(flags);
             let v = null;
             try {
-                const t = this.translateNow(p.vertexSource.shader, p.push, flags, p.storage);
+                const t = this.pipelineTranslation(p, p.vertexSource.shader, p.vertexSource.stage, flags);
                 if (t.error) throw new Error("shader: " + t.error);
                 const st = this.stageState(t, p.vertexSource.stage);
                 const descriptor = Object.assign({}, p.descriptor, {
@@ -2025,7 +2236,7 @@
             try {
                 const descriptor = Object.assign({}, p.descriptor);
                 for (const { shader, stage, flags: own } of p.stageSources) {
-                    const t = this.translateNow(shader, p.push, own | (stage.stage === 1 ? flags : 0), p.storage, wraps);
+                    const t = this.pipelineTranslation(p, shader, stage, own | (stage.stage === 1 ? flags : 0), wraps);
                     if (t.error) throw new Error("shader: " + t.error);
                     const st = this.stageState(t, stage);
                     const replaced = { module: st.module, entryPoint: st.entryPoint, constants: st.constants };
@@ -2049,7 +2260,7 @@
             let v = null;
             try {
                 const { shader, stage } = p.stageSources[0];
-                const t = this.translateNow(shader, p.push, 0, p.storage, wraps);
+                const t = this.pipelineTranslation(p, shader, stage, 0, wraps);
                 if (t.error) throw new Error("shader: " + t.error);
                 const st = this.stageState(t, stage);
                 v = { kind: "pipeline", desc: p.desc, groups: p.groups, push: p.push, bindGroups: new Map(), error: null,
@@ -2332,8 +2543,11 @@
         // Draws and dispatches
 
         draw(b, kind) {
+            const pipeline = this.state.graphics;
+            const mapped = pipeline && this.descriptorMappings.has(pipeline.groups);
+            if (this.pass && pipeline?.gpu && mapped && !this.prepareDescriptorBank(pipeline, 0)) return;
             // (transform feedback: what the draw's vertices capture, before the draw: a pass of its own)
-            if (this.state.xfb.active && this.state.graphics && this.state.graphics.gpu) {
+            if (this.state.xfb.active && pipeline?.gpu && !mapped) {
                 if (kind === 0) this.capture(this.state.graphics, b);
                 else this.warn("xfb-indexed", "indexed and indirect draws capture nothing (GL ES 3.0 has none)");
             }
@@ -2425,7 +2639,7 @@
                     ", the pass's " + this.passAttachments + " (skipped)");
                 return;
             }
-            if (p.desc.push_size && p.groups.has(p.push)) this.pushWrite();
+            if (!mapped && p.desc.push_size && p.groups.has(p.push)) this.pushWrite();
             // each face's pipeline (its masks, and the other face culled) and bind groups
             const draws = [];
             for (const { face, cull } of faces) {
@@ -2665,12 +2879,10 @@
             if (!this.passTextures || !this.passTextures.size) return;
             const views = new Set();
             for (const [group, used] of p.groups) {
-                const contents = this.state.groups[0].get(group);
-                if (!contents) continue;
                 for (const [binding, kind] of used) {
                     // (push constants share a group with the last set when there are 4)
                     if (group === p.push && binding === PUSH_BINDING || samplerBinding(binding) || !/^texture/.test(kind)) continue;
-                    const d = contents.descriptors.get(descriptorKey(binding));
+                    const d = this.boundDescriptor(p, 0, group, binding);
                     const v = d && this.objects.get(d.rid);
                     if (v && v.kind === "view" && this.passTextures.has(v.texture.texture)) views.add(v);
                 }
@@ -2747,8 +2959,10 @@
                 this.dispatchSerial(p, b, indirect);
                 return;
             }
-            if (p.desc.push_size && p.groups.has(p.push)) this.pushWrite();
+            const mapped = this.descriptorMappings.has(p.groups);
+            if (!mapped && p.desc.push_size && p.groups.has(p.push)) this.pushWrite();
             this.endPass();
+            if (mapped && !this.prepareDescriptorBank(p, 1)) return;
             this.swizzleCopies(p, 1);
             // (integer images sampled with samplers that repeat: a variant of the shader)
             const wraps = this.intWraps(p, 1);

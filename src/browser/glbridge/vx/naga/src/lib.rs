@@ -50,6 +50,8 @@ extern crate alloc;
 
 mod atomics;
 mod counters;
+mod compute_lowering;
+mod descriptor_bindings;
 mod imagecubes;
 mod intsample;
 mod io;
@@ -65,6 +67,7 @@ mod cubes;
 mod fetches;
 mod depth;
 mod geometry;
+mod sampled_arrays;
 mod samplemask;
 mod sizes;
 mod tessellation;
@@ -332,8 +335,10 @@ pub struct XfbInput {
 
 /// What translate_with makes: a stage's shader, a capturing draw's compute
 /// shader, or a geometry shader's compute shader (its resources' group)
+#[derive(Clone, Copy)]
 enum Mode<'a> {
     Shader,
+    Mapped(&'a descriptor_bindings::Mapping<'a>),
     SerialCompute,
     Xfb(&'a XfbInput),
     Geometry(u32),
@@ -451,20 +456,42 @@ fn translate_with(bytes: &[u8], options: &Options, mode: Mode) -> Result<String,
         return Err(String::from("not SPIR-V: not whole words"));
     }
     let words: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    let (words, geometry) = match mode {
+    let standard = translate_naga(&words, options, mode);
+    if !matches!(mode, Mode::Shader | Mode::Mapped(_)) {
+        return standard;
+    }
+    let failure = match &standard {
+        Ok(json) if json.contains("enable wgpu_int16;") => "the browser lacks WGSL wgpu_int16",
+        Err(reason) if reason.contains("InvalidArrayStride") ||
+            reason.contains("Alignment") && (reason.contains("MemberOffset") || reason.contains("ArrayStride")) ||
+            compute_lowering::required(&words) => reason,
+        _ => return standard,
+    };
+    if !compute_lowering::is_compute_module(&words) {
+        return standard;
+    }
+    let mapping = match mode { Mode::Mapped(mapping) => Some(mapping), _ => None };
+    compute_lowering::lower(&words, mapping).map_err(|err| format!("{failure}; {err}"))
+}
+
+fn translate_naga(words: &[u32], options: &Options, mode: Mode) -> Result<String, String> {
+    let (geometry_words, geometry) = match mode {
         Mode::Geometry(_) => {
-            let (words, g) = geometry::prepare(&words)?;
-            (words, Some(g))
+            let (words, g) = geometry::prepare(words)?;
+            (Some(words), Some(g))
         },
-        _ => (words, None),
+        _ => (None, None),
     };
-    let (words, tess) = match mode {
+    let words = geometry_words.as_deref().unwrap_or(words);
+    let (tessellation_words, tess) = match mode {
         Mode::Tessellation(stage, _) => {
-            let (words, t) = tessellation::prepare(&words, stage)?;
-            (words, Some(t))
+            let (words, t) = tessellation::prepare(words, stage)?;
+            (Some(words), Some(t))
         },
-        _ => (words, None),
+        _ => (None, None),
     };
+    let words = tessellation_words.as_deref().unwrap_or(words);
+    let words = sampled_arrays::lower(words)?;
     let mut sampled = Vec::new();
     let words = passes(&words, &options.int_wraps, &mut sampled);
     // (transform feedback's: read by xfb::captures, naga refuses them)
@@ -539,6 +566,9 @@ fn translate_with(bytes: &[u8], options: &Options, mode: Mode) -> Result<String,
     // and enables binding arrays when one is among them
     let _ = info;
     naga::compact::compact(&mut module, naga::compact::KeepUnused::Yes);
+    if let Mode::Mapped(mapping) = mode {
+        descriptor_bindings::lower(&mut module, mapping)?;
+    }
     let info = validate(&module)?;
     let mut wgsl = if matches!(mode, Mode::SerialCompute) {
         serial_compute::write(&module, options.immediates_group, options.immediates_binding)?
@@ -758,12 +788,37 @@ pub unsafe extern "C" fn vx_translate(ptr: *const u8, len: usize, immediates_gro
     let options = Options { immediates_group, immediates_binding, keep_coordinate_space: flags & 1 != 0, storage_uniforms,
         drop_frag_depth: flags & 2 != 0, reverse_depth: flags & 4 != 0, gl_depth: flags & 8 != 0, int_wraps };
     let mode = if flags & 16 != 0 { Mode::SerialCompute } else { Mode::Shader };
-    let answer = match translate_with(bytes, &options, mode) {
+    translation_answer(translate_with(bytes, &options, mode))
+}
+
+/// # Safety
+/// `ptr` holds `len` bytes. `slots` holds `3 * count` words.
+/// `wraps` holds `2 * wrap_count` words and may be null when empty.
+#[no_mangle]
+pub unsafe extern "C" fn vx_translate_mapped(ptr: *const u8, len: usize, immediates_group: u32, immediates_binding: u32,
+    flags: u32, wraps: *const u32, wrap_count: usize, entry: usize, bank: u32, uniform_bank: u32, slots: *const u32, count: usize) -> *mut u8 {
+    let bytes = core::slice::from_raw_parts(ptr, len);
+    let slots = if count == 0 { &[] } else { core::slice::from_raw_parts(slots, 3 * count) };
+    let int_wraps = if wrap_count == 0 { Vec::new() } else {
+        core::slice::from_raw_parts(wraps, wrap_count * 2).chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    };
+    let options = Options { immediates_group, immediates_binding, keep_coordinate_space: flags & 1 != 0,
+        storage_uniforms: Vec::new(), drop_frag_depth: flags & 2 != 0, reverse_depth: flags & 4 != 0, gl_depth: flags & 8 != 0, int_wraps };
+    let mapping = descriptor_bindings::Mapping {
+        entry, slots, bank: ResourceBinding { group: bank >> 16, binding: bank & 0xffff }, uniform_bank: uniform_bank != 0,
+    };
+    translation_answer(translate_with(bytes, &options, Mode::Mapped(&mapping)))
+}
+
+fn translation_answer(result: Result<String, String>) -> *mut u8 {
+    let answer = match result {
         Ok(json) => json,
         Err(error) => format!("{{\"error\":{}}}", quote(&error)),
     };
     let out = vx_alloc(answer.len() + 4);
-    core::ptr::copy_nonoverlapping((answer.len() as u32).to_le_bytes().as_ptr(), out, 4);
-    core::ptr::copy_nonoverlapping(answer.as_ptr(), out.add(4), answer.len());
+    unsafe {
+        core::ptr::copy_nonoverlapping((answer.len() as u32).to_le_bytes().as_ptr(), out, 4);
+        core::ptr::copy_nonoverlapping(answer.as_ptr(), out.add(4), answer.len());
+    }
     out
 }

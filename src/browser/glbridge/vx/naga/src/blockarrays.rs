@@ -5,9 +5,9 @@
 //! `ELEMENT_BINDING + 16 * binding + e` (lib.rs's rebind makes that WGSL's
 //! 300 + 2 (16b + e), its split sampler's one more), and each access chain
 //! into the array with a constant index starts at that element's variable
-//! (or is that variable, with no more indices). An array indexed otherwise,
-//! used other than by access chains, or of a binding past 19, is left as it
-//! was (GLSL ES 3.0 indexes them with constant expressions only). This runs
+//! (or is that variable, with no more indices). Fixed arrays of buffer blocks
+//! also lower direct loads and stores with a runtime index to switch cases.
+//! Other dynamic uses and bindings past 19 are left to the existing translator. This runs
 //! before split.rs, which splits the combined elements as any other.
 //!
 //! A module marked by `OpModuleProcessed` CONSECUTIVE (the GLES host's,
@@ -38,6 +38,7 @@ const OP_FUNCTION: u32 = 54;
 const OP_FUNCTION_CALL: u32 = 57;
 const OP_VARIABLE: u32 = 59;
 const OP_LOAD: u32 = 61;
+const OP_STORE: u32 = 62;
 const OP_ARRAY_LENGTH: u32 = 68;
 const OP_ACCESS_CHAIN: u32 = 65;
 const OP_IN_BOUNDS_ACCESS_CHAIN: u32 = 66;
@@ -65,6 +66,7 @@ pub(crate) fn literal(op: u32, i: usize) -> bool {
         246 => i >= 3,                         // OpLoopMerge's controls
         247 => i == 2,                         // OpSelectionMerge's
         250 => i >= 4,                         // OpBranchConditional's weights
+        251 => i >= 3 && i % 2 == 1,           // OpSwitch's 32-bit case literals
         _ => false,
     }
 }
@@ -95,6 +97,153 @@ fn instruction(op: u32, operands: &[u32]) -> Vec<u32> {
     out.push((operands.len() as u32 + 1) << 16 | op);
     out.extend_from_slice(operands);
     out
+}
+
+/// Duplicate only a descriptor load/store and its access chain in each case.
+/// No case accesses an unselected descriptor, including writable resources.
+fn select_blocks(
+    words: &[u32], instructions: &[&[u32]], first_global: usize, first_function: usize,
+    lengths: &BTreeMap<u32, u32>, constants: &BTreeMap<u32, u32>, uint: Option<u32>,
+) -> Option<Vec<u32>> {
+    const OP_TYPE_INT: u32 = 21;
+    const OP_CONSTANT_NULL: u32 = 46;
+    const OP_PHI: u32 = 245;
+    const OP_LOOP_MERGE: u32 = 246;
+    const OP_SELECTION_MERGE: u32 = 247;
+    const OP_LABEL: u32 = 248;
+    const OP_BRANCH: u32 = 249;
+    const OP_SWITCH: u32 = 251;
+    let opcode = |w: &[u32]| w[0] & 0xffff;
+    let dynamic: BTreeMap<_, _> = instructions[first_function..].iter().filter_map(|&w| {
+        let chain = matches!(opcode(w), OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) && w.len() >= 6;
+        (chain && !constants.contains_key(&w[4])).then(|| lengths.get(&w[3]).map(|&length| (w[2], (length, w)))).flatten()
+    }).collect();
+    if dynamic.is_empty() {
+        return None;
+    }
+    // OpSwitch's case operands have the width of its selector. This pass
+    // builds 32-bit cases only.
+    let int32: BTreeSet<_> = instructions[..first_function].iter().filter(|w| opcode(w) == OP_TYPE_INT && w[2] == 32)
+        .map(|w| w[1]).collect();
+    let selectors: BTreeSet<_> = instructions.iter().filter(|w| w.len() >= 3 && int32.contains(&w[1]))
+        .map(|w| w[2]).collect();
+    if dynamic.values().any(|&(_, chain)| !selectors.contains(&chain[4])) {
+        return None;
+    }
+    for w in &instructions[first_function..] {
+        let op = opcode(w);
+        if op == OP_LOOP_MERGE {
+            return None;
+        }
+        if w.iter().enumerate().skip(1).any(|(i, id)| {
+            dynamic.contains_key(id) && !literal(op, i) && !matches!((op, i),
+                (OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN, 2) | (OP_LOAD, 3) | (OP_STORE, 1))
+        }) {
+            return None;
+        }
+    }
+    let mut bound = words[3];
+    let mut fresh = || {
+        let id = bound;
+        bound += 1;
+        id
+    };
+    let uint_type = uint.unwrap_or_else(&mut fresh);
+    let type_decl = uint.is_none().then(|| instruction(OP_TYPE_INT, &[uint_type, 32, 0]));
+    let count = dynamic.values().map(|&(len, _)| len).max()?;
+    let cases: Vec<_> = (0..count).map(|_| fresh()).collect();
+    let mut zeroes = BTreeMap::new();
+    let mut body = Vec::new();
+    let mut tail = BTreeMap::new();
+    let mut block = 0;
+    for &w in &instructions[first_function..] {
+        let op = opcode(w);
+        if matches!(op, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) && dynamic.contains_key(&w[2]) {
+            continue;
+        }
+        if op == OP_LABEL {
+            block = w[1];
+        }
+        let pointer = match op {
+            OP_LOAD => w.get(3),
+            OP_STORE => w.get(1),
+            _ => None,
+        };
+        let Some(&(len, chain)) = pointer.and_then(|p| dynamic.get(p)) else {
+            body.push(w.to_vec());
+            continue;
+        };
+        let merge = fresh();
+        let default = fresh();
+        let mut switch = Vec::from([chain[4], default]);
+        let labels: Vec<_> = (0..len).map(|i| {
+            let label = fresh();
+            switch.extend([i, label]);
+            label
+        }).collect();
+        body.push(instruction(OP_SELECTION_MERGE, &[merge, 0]));
+        body.push(instruction(OP_SWITCH, &switch));
+        let load = op == OP_LOAD;
+        let mut phi = Vec::new();
+        if load {
+            let zero = *zeroes.entry(w[1]).or_insert_with(&mut fresh);
+            phi.extend([w[1], w[2], zero, default]);
+        }
+        for (label, &index) in labels.into_iter().zip(&cases) {
+            body.push(instruction(OP_LABEL, &[label]));
+            let ptr = fresh();
+            let mut branch_chain = chain.to_vec();
+            branch_chain[2] = ptr;
+            branch_chain[4] = index;
+            body.push(branch_chain);
+            let mut access = w.to_vec();
+            if load {
+                let result = fresh();
+                access[2] = result;
+                access[3] = ptr;
+                phi.extend([result, label]);
+            } else {
+                access[1] = ptr;
+            }
+            body.push(access);
+            body.push(instruction(OP_BRANCH, &[merge]));
+        }
+        body.push(instruction(OP_LABEL, &[default]));
+        body.push(instruction(OP_BRANCH, &[merge]));
+        body.push(instruction(OP_LABEL, &[merge]));
+        if load {
+            body.push(instruction(OP_PHI, &phi));
+        }
+        tail.insert(block, merge);
+    }
+
+    let mut out = words[..5].to_vec();
+    for (i, &w) in instructions[..first_function].iter().enumerate() {
+        if i == first_global {
+            if let Some(decl) = &type_decl {
+                out.extend(decl);
+            }
+        }
+        out.extend(w);
+    }
+    for (literal, &constant) in cases.iter().enumerate() {
+        out.extend(instruction(OP_CONSTANT, &[uint_type, constant, literal as u32]));
+    }
+    for (ty, id) in zeroes {
+        out.extend(instruction(OP_CONSTANT_NULL, &[ty, id]));
+    }
+    for mut w in body {
+        if opcode(&w) == OP_PHI {
+            for incoming in w[3..].chunks_exact_mut(2) {
+                if let Some(&replacement) = tail.get(&incoming[1]) {
+                    incoming[1] = replacement;
+                }
+            }
+        }
+        out.extend(w);
+    }
+    out[3] = bound;
+    Some(out)
 }
 
 /// The module with its arrays of blocks split, or the words as they were
@@ -152,15 +301,17 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
     if arrays.is_empty() {
         return words.to_vec();
     }
-    // (an entry point listing one among its interface: SPIR-V 1.4's, not done)
     const OP_ENTRY_POINT: u32 = 15;
-    if instructions.iter().any(|w| op(w) == OP_ENTRY_POINT && arrays.iter().any(|a| w[3..].contains(&a.0))) {
-        return words.to_vec();
+    let first_function = instructions.iter().position(|w| op(w) == OP_FUNCTION).unwrap_or(instructions.len());
+    let first_global = instructions.iter().position(|w| matches!(op(w), 19..=39 | 41..=52 | OP_VARIABLE)).unwrap_or(first_function);
+    let lengths = arrays.iter().filter(|a| blocks.contains(&a.2)).map(|a| (a.0, a.3)).collect();
+    let uint = types.values().find(|w| op(w) == 21 && w[2..] == [32, 0]).map(|w| w[1]);
+    if let Some(expanded) = select_blocks(words, &instructions, first_global, first_function, &lengths, &constants, uint) {
+        return lower(&expanded);
     }
     // every use of such a variable: an access chain with a constant first
     // index (the elements used); a chain of that index alone is the
     // element's variable, which only loads, calls and array lengths may then use
-    let first_function = instructions.iter().position(|w| op(w) == OP_FUNCTION).unwrap_or(instructions.len());
     let mut used_elements: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut whole: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
     for w in &instructions[first_function..] {
@@ -238,7 +389,6 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         !defines && names(w, t)
     })).collect();
     let dead = |id: u32| dead_pointers.contains(&id) || dead_arrays.contains(&id);
-    let first_global = instructions.iter().position(|w| matches!(op(w), 19..=39 | 41..=52 | OP_VARIABLE)).unwrap_or(first_function);
     let mut out = words[..5].to_vec();
     for (i, w) in instructions.iter().enumerate() {
         if i == first_global {
@@ -256,7 +406,22 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         if marker(w) || matches!(o, OP_TYPE_POINTER | OP_TYPE_ARRAY) && dead(w[1]) || naming(w) && w.len() >= 2 && dead(w[1]) {
             continue;
         }
-        if o == OP_VARIABLE && w.len() >= 3 && elements.contains_key(&w[2]) || o == OP_DECORATE && w.len() >= 2 && elements.contains_key(&w[1]) {
+        if o == OP_VARIABLE && w.len() >= 3 && elements.contains_key(&w[2]) || naming(w) && w.len() >= 2 && elements.contains_key(&w[1]) {
+            continue;
+        }
+        if o == OP_ENTRY_POINT {
+            let Some(name_end) = w.iter().skip(3).position(|x| x.to_le_bytes().contains(&0)).map(|p| p + 4) else {
+                return words.to_vec();
+            };
+            let mut operands = w[1..name_end].to_vec();
+            for id in &w[name_end..] {
+                if let Some(list) = elements.get(id) {
+                    operands.extend(list.iter().filter(|&&e| e != 0));
+                } else {
+                    operands.push(*id);
+                }
+            }
+            out.extend(instruction(o, &operands));
             continue;
         }
         if matches!(o, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) && w.len() >= 5 {

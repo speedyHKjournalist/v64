@@ -4678,6 +4678,7 @@ function d_vkCopyImageToMemoryMESA(r)
     else a.pCopyImageToMemoryInfo = null;
     a.dataSize = r.u64();
     const n0 = r.size();
+    a.pDataLength = n0;
     return a;
 }
 function d_vkCopyMemoryToImageMESA(r)
@@ -6917,8 +6918,10 @@ function d_VkPhysicalDeviceVulkan14Properties_self_partial(r, o)
 {
     o.copySrcLayoutCount = r.u32();
     const n0 = r.size();
+    o.pCopySrcLayouts = n0 ? [] : null;
     o.copyDstLayoutCount = r.u32();
     const n1 = r.size();
+    o.pCopyDstLayouts = n1 ? [] : null;
 }
 function d_VkPhysicalDeviceCustomBorderColorPropertiesEXT_self_partial(r, o)
 {
@@ -6942,8 +6945,10 @@ function d_VkPhysicalDeviceHostImageCopyProperties_self_partial(r, o)
 {
     o.copySrcLayoutCount = r.u32();
     const n0 = r.size();
+    o.pCopySrcLayouts = n0 ? [] : null;
     o.copyDstLayoutCount = r.u32();
     const n1 = r.size();
+    o.pCopyDstLayouts = n1 ? [] : null;
 }
 function d_VkPhysicalDeviceProvokingVertexPropertiesEXT_self_partial(r, o)
 {

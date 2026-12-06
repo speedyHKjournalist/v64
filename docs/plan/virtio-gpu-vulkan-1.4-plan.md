@@ -2,7 +2,7 @@
 
 目标是在 v86 的 **x86_64 Linux 客体**中，通过 Mesa Venus、virtio-gpu 和浏览器 WebGPU，向应用提供满足 Vulkan 1.4 核心规范的物理设备。应用验收使用 **3DMark06**，经 Wine 和 32 位 DXVK 的 Direct3D 9 路径完成默认计分测试。发布 Vulkan 1.4 的依据是核心要求和适用的 Vulkan CTS 结果。
 
-**P0 已通过（2026-12-06）。** 从 `0937c5bde` 开始开发，制作了 Alpine 3.24.4 系统盘。Apple M1 Pro Metal 和 SwiftShader 上的两次独立启动中，客体 Venus（Vulkan 1.1.0）和 lavapipe（1.4.354）分别通过全部 27 个用例。故意失败以及返回 0 的提前退出均被宿主判为失败。设备与协议回归覆盖 15 组设备检查、17 个 Mesa 请求向量和 8 个回复向量。P1 实测见下节。P2–P4、Vulkan 1.4 CTS 和 3DMark06 仍待执行。[P0 镜像、设备身份和测试记录](../../tests/acceptance/venus/p0-baseline.json) · [2,328 项能力清单的生成与读取](../../tests/acceptance/venus/README.md)
+**P0 已通过（2026-12-06）。** 从 `0937c5bde` 开始开发，制作了 Alpine 3.24.4 系统盘。Apple M1 Pro Metal 和 SwiftShader 上的两次独立启动中，客体 Venus（Vulkan 1.1.0）和 lavapipe（1.4.354）分别通过全部 27 个用例。故意失败以及返回 0 的提前退出均被宿主判为失败。设备与协议回归覆盖 15 组设备检查、17 个 Mesa 请求向量和 8 个回复向量。**P1 可行性审查已通过，进入 P2。** 结论适用于下文两种实测 WebGPU 配置。默认 Venus 设备继续公布 Vulkan 1.1.0。P2–P4、完整 Vulkan 1.4 CTS 和 3DMark06 仍待执行。[P0 镜像、设备身份和测试记录](../../tests/acceptance/venus/p0-baseline.json) · [2,328 项能力清单的生成与读取](../../tests/acceptance/venus/README.md)
 
 ## 起点与已知差距
 
@@ -38,9 +38,9 @@
 
 P1 的决策点是确定首发支持的浏览器和后端组合。如果强制行为没有正确实现路径，记录最小失败用例，维持该组合已经验证的设备版本。可继续交付已完成的扩展和 DXVK 里程碑。切换到宿主原生 Vulkan 渲染器将改变浏览器部署方式，需要另立设计。
 
-#### P1 实测与版本决策（2026-12-06）
+#### 首轮 P1 实测与版本决策（2026-12-06）
 
-**两个目标后端都维持 Venus 1.1.0。** 在 Chrome 158 的 Apple M1 Pro / Metal 与 SwiftShader / Vulkan 上，部分要求已有可运行的 WebGPU 原型。当前 VX 转译无法保留设备作用域的原子顺序，现有单队列 Venus 模型也无法执行主机图像拷贝。此次验证足以否决这两个配置直接公开 Vulkan 1.4。[逐例结果](../../tests/acceptance/venus/p1-feasibility.json) · [双后端与单例复现](../../tests/acceptance/venus/README.md#p1-webgpu-feasibility-probes)
+**两个目标后端都维持 Venus 1.1.0。** 在 Chrome 158 的 Apple M1 Pro / Metal 与 SwiftShader / Vulkan 上，部分要求已有可运行的 WebGPU 原型。首轮使用的 VX 转译丢失了设备作用域的原子顺序，其单队列 Venus 模型也无法执行主机图像拷贝。此次验证足以否决这两个配置直接公开 Vulkan 1.4。[逐例结果](../../tests/acceptance/venus/p1-feasibility.json) · [双后端与单例复现](../../tests/acceptance/venus/README.md#p1-webgpu-feasibility-probes)
 
 | 原型 | GPU 回读与发布影响 |
 | --- | --- |
@@ -60,6 +60,21 @@ P1 的决策点是确定首发支持的浏览器和后端组合。如果强制�
 Venus 实验路径接收客体提交的 SPIR-V，针对有界、无循环、仅用存储缓冲的计算着色器，按顺序运行虚拟调用并重建调用 ID。物理 GPU 只执行一个调用，调用体之间用 `storageBarrier()` 分隔。它提供了该子集的一种合法执行顺序。并行吞吐量、任意着色器、跨阶段同步和面向应用的设备作用域支持仍需独立验证。只有定向 CTS 运行器显式启用这个模式，默认设备仍报告 Vulkan 1.1.0。[版本固定与复现命令](../../tests/acceptance/venus/README.md#device-scope-compute-experiment) · [验收记录](../../tests/acceptance/venus/p1-device-scope.json)
 
 以 Alpine x86_64 的 Mesa Venus 运行 Khronos `vulkan-cts-1.4.7.1` 原始用例，Metal 和 SwiftShader 各 4/4 Pass。每端的 VX 渲染器均执行了 800 次串行分派（4 个用例，每例提交 4 次，每次 50 个分派）。同一客体和 CTS 二进制在默认 Metal 配置下得到 4 个 `NotSupported`，实验分派为 0。验收同时核对设备身份、客体退出码、完整 QPA 和实际执行次数。[客体测试记录](../../tests/acceptance/venus/p1-device-scope.json)
+
+#### P1 复审结果（2026-12-06）
+
+**通过可行性审查，可进入 P2。** 目标路径为 Alpine x86_64 → Mesa Venus → virtio-gpu → VX → WebGPU。Chrome 158 在 Apple M1 Pro 硬件和 SwiftShader 回退适配器上分别执行了全部原型。每端 43 项浏览器探针中，38 项取得预期回读，5 项复现预期限制；另用同一系统盘实际启动客体，验证驱动提交、回读和恢复。Metal 只标识第一组测试的浏览器后端。[分类、原始报告散列和客体验收记录](../../tests/acceptance/venus/p1-review.json) · [复现命令](../../tests/acceptance/venus/README.md#p1-feasibility-review)
+
+| P1 审查项 | 实测覆盖与适用范围 |
+| --- | --- |
+| 描述符与 push constants | 根据着色器实际使用的资源重排 set/binding。按阶段保留直接绑定，将部分 UBO 与 push 数据合入一个缓冲。两端一次 draw 同时使用 7 个 set、15 个 UBO、8 个可写 SSBO、拆分的纹理与 sampler、256 字节 push。第二次 draw 更新最高 set 和最后 4 字节。两次客体 compute 分派还与同机 lavapipe 分别核对了 32 个输出字。宿主只有 8 个 storage 槽时，尺寸合适的 UBO 可打包进 uniform；15 个 UBO 全为 64 KiB 时，现有实现需要第 9 个 storage 槽。两端均提供 10 个。严格 8 槽设备保留为负例。 |
+| 纹理与描述符索引 | 在 256 层配置上，将逻辑层平铺到物理纹理的层与二维坐标。16 个绑定覆盖 16 张各 2048 层的单 mip、无过滤 R32_UINT 视图，检查了边界层、更新和重绑定等 320 个 texel。另测数组附件写回和边界拷贝、UBO/SSBO 数组的动态读写、显式 LOD 的纹理与 sampler 动态选择。完整尺寸、过滤、mip 和其他格式仍须逐项验证。 |
+| 着色器与子组 | 实际 SPIR-V 转译并回读了 8/16 位存储与运算、scalar block layout、variable pointers、subgroup rotate 和 clustered。组合用例在 set 6、binding 9 对同一字的相邻字节并发写回，核对溢出和保护字节。适用范围由转译器支持的指令、布局和控制流决定。 |
+| 设备地址与内存模型 | 客体着色器用 64 位地址加偏移并跨低 32 位进位，在两块真实分配间读写，第三次提交在整机快照恢复后执行。设备作用域的四个原版 CTS 在每端均为 4/4 Pass、800 次实际分派。另测有界循环、单调用工作组的控制屏障，以及显式相邻 render pass 之间的片元发布与观察。地址原型限于两个地址分配和对齐的 32 位计算访问；任意别名、同一 draw 内的一般片元同步仍待实现。 |
+| 图形 | 复跑单采样颜色附件有序 local read、Bresenham 线、大点、4× 逐样本着色及 4 种 texel buffer 格式；逐像素或逐字节比较。后续需把原型推广到适用的格式、着色器和渲染状态组合。 |
+| 主机拷贝或额外传输队列 | 采用独立传输队列族。客体向族 1 先提交等待，族 0 的无关工作仍可完成；timeline 和 binary semaphore 跨队列交接后，fence 与 64 字节结果均正确。独立的 RGBA8 主机拷贝原型验证了有效像素，行和层填充的 88 字节在 Mesa Venus 与 lavapipe 之间存在差异，继续关闭该可选特性。 |
+
+这些结果覆盖 P1 计划中的代表性场景。P2/P3 仍需统一实验配置、处理超出原型范围的合法输入，并验证组合行为，包括活动查询期间的绑定更新、跨资源别名和完整着色器内存语义。默认设备版本、完整 CTS 与 3DMark06 的放行条件按 P3/P4 执行。[客体用例和单例入口](../../tests/acceptance/venus/README.md#p1-feasibility-review)
 
 ### P2　补齐 1.2、1.3 语义，贯通 DXVK 的首条渲染路径
 

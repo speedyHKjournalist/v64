@@ -68,7 +68,7 @@ requires an applicable mustpass run and evidence for each mandatory row.
 
 Run each configuration from the repository root. The runner checks the observed
 adapter and compares every case ID and classification with the [P1
-results](p1-feasibility.json) and [device-scope follow-up](p1-device-scope.json). A missing case, unexpected GPU validation error,
+results](p1-feasibility.json), [device-scope follow-up](p1-device-scope.json), and [current review](p1-review.json). A missing case, unexpected GPU validation error,
 readback mismatch or changed classification exits nonzero. The full report,
 including inputs, outputs and blocker evidence, is in
 `build/venus-p1/{metal,swiftshader}.json`. Pass a case ID to reproduce one
@@ -138,3 +138,35 @@ GL_SWIFTSHADER=1 GPU_OUT=build/venus-p1/cts-swiftshader node tests/x64/linux_gpu
 GPU_VENUS_CTS_DEFAULT=1 GPU_OUT=build/venus-p1/cts-default node tests/x64/linux_gpu.mjs
 unset GPU_VENUS_CTS_TAR
 ```
+
+## P1 feasibility review
+
+The [review record](p1-review.json) covers Chrome WebGPU on Apple M1 Pro and
+SwiftShader. It links the positive paths to the five expected diagnostics.
+For the full-sized descriptor case, the adapter must supply at least nine
+storage buffer bindings per fragment stage. The harness also exercises a device
+requested with eight bindings and verifies its rejection of that combination.
+
+From the repository root, use the P0 Alpine system disk in
+`../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img` and the pinned headless
+CTS tar described above. Set `GPU_APK_REPO` to the prepared disk APK directory
+if it is outside the Linux runner's default cache. `GPU_SYSTEM_DISK` and
+`GPU_VENUS_CTS_TAR` can override the input paths.
+
+```sh
+make build/v86-virtio-gpu.js glbridge
+node tests/acceptance/venus/p1.mjs metal
+node tests/acceptance/venus/p1.mjs swiftshader
+node tests/acceptance/venus/p1-guest.mjs metal
+node tests/acceptance/venus/p1-guest.mjs swiftshader
+```
+
+The guest wrapper starts a fresh VM for each of six scenarios. Pass one or
+more names after the backend to select `baseline`, `descriptors`, `address`,
+`transfer`, `host-copy` or `cts`. Each boot records the actual adapter, Venus
+work, exit status and scenario evidence under
+`build/venus-p1/review/<backend>/<scenario>/`. The descriptor workload also
+runs on lavapipe in the same guest. The address scenario restores the VM before
+its last GPU submission. The transfer scenario checks independent queue-family
+progress and memory visibility. The host-copy scenario reports the measured
+padding difference. The selected P1 route uses the additional transfer family.

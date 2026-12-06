@@ -1,9 +1,10 @@
 import "../../../src/browser/glbridge/vx/vx_executor.js";
 import { runDeviceScopePrototype } from "./device-scope.mjs";
-import { runSerialCompute } from "./serial-compute.mjs";
+import { runPhasedFragment } from "./fragment-device-scope.mjs";
+import { runBoundedLoop, runControlBarrier, runSerialCompute } from "./serial-compute.mjs";
 
 const capability = {
-    Shader: 1, Int16: 22, Int8: 39, GroupNonUniform: 61, GroupNonUniformBallot: 64, GroupNonUniformClustered: 67,
+    Shader: 1, Int16: 22, SampledImageArrayDynamicIndexing: 29, Int8: 39, GroupNonUniform: 61, GroupNonUniformBallot: 64, GroupNonUniformClustered: 67,
     StorageBuffer16BitAccess: 4433, VariablePointersStorageBuffer: 4441, VariablePointers: 4442,
     StorageBuffer8BitAccess: 4448, VulkanMemoryModel: 5345, VulkanMemoryModelDeviceScope: 5346,
     PhysicalStorageBufferAddresses: 5347, GroupNonUniformRotateKHR: 6026,
@@ -11,6 +12,7 @@ const capability = {
 const memoryCapabilities = ["VulkanMemoryModel", "VulkanMemoryModelDeviceScope"];
 const fixtures = {
     "control": [[], [0, 1]],
+    "sampled-image-array-dynamic": [["SampledImageArrayDynamicIndexing"], [0, 1]],
     "int8-storage": [["StorageBuffer8BitAccess"], [0, 1]],
     "int8-arithmetic": [["Int8", "StorageBuffer8BitAccess"], [0, 1]],
     "int16-storage": [["StorageBuffer16BitAccess"], [0, 1]],
@@ -79,11 +81,9 @@ async function translate({ device, check }, name)
         translated = await executors.get(device).translate({ spirv, translations: new Map() }, 1);
     }
     finally { validation = await device.popErrorScope(); }
-    if(validation)
+    if(validation && (device.features.has("subgroups") || !translated.wgsl?.includes("enable subgroups;")))
     {
-        check(/^int16-(storage|arithmetic)$/.test(name) && validation instanceof GPUValidationError &&
-            /enable wgpu_int16;/.test(translated.wgsl) && /expected extension/.test(validation.message) &&
-            /enable wgpu_int16;/.test(validation.message), validation.message);
+        check(false, validation.message);
     }
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", spirv));
     return {
@@ -159,6 +159,66 @@ async function spirvControl(context)
     return { mode: "native", evidence: { ...translated.evidence, before: 31, after: words(out)[0] } };
 }
 
+async function sampledImageArray({ device, readBytes, check })
+{
+    const shader = await translate({ device, check }, "sampled-image-array-dynamic");
+    check(!shader.error, shader.error);
+    const entry = shader.entries.find(entry => entry.name === "main");
+    check(shader.wgsl.includes("switch") && shader.wgsl.includes("textureSampleLevel"),
+        "runtime descriptor indices did not lower to explicit sampling cases");
+    const bindingNumbers = entry.bindings.map(binding => binding[1]).sort((a, b) => a - b);
+    same(check, bindingNumbers, [0, 1, 2, 4, 302, 303, 304, 305], "split sampled-image bindings");
+    const compute = await pipeline({ device }, shader);
+    const texels = [
+        [19, 177, 31, 255, 29, 113, 43, 255],
+        [47, 89, 57, 255, 61, 127, 71, 255],
+        [73, 151, 79, 255, 83, 181, 91, 255],
+    ];
+    const modes = ["repeat", "clamp-to-edge", "repeat"];
+    const textureBindings = [0, 302, 304];
+    const textures = texels.map((texel, i) => {
+        const texture = device.createTexture({ size: [2, 1], format: "rgba8unorm",
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+        device.queue.writeTexture({ texture }, Uint8Array.from(texel), { bytesPerRow: 8 }, [2, 1]);
+        const sampler = device.createSampler({ addressModeU: modes[i] });
+        return { texture, sampler, descriptor: textureBindings[i] };
+    });
+    const immutableEntries = textures.flatMap(({ texture, sampler, descriptor }) => [
+        { binding: descriptor, resource: texture.createView() },
+        { binding: descriptor + 1, resource: sampler },
+    ]);
+    const inputs = [[2, 0, 1, 2, 1, 0], [1, 0, 0, 2, 2, 1]], readbacks = [];
+    try
+    {
+        for(const indices of inputs)
+        {
+            const input = storage(device, Uint32Array.from(indices));
+            const output = storage(device, new Float32Array(4 * indices.length));
+            try
+            {
+                const bindings = device.createBindGroup({ layout: compute.getBindGroupLayout(0),
+                    entries: [...immutableEntries, { binding: 2, resource: { buffer: input } },
+                        { binding: 4, resource: { buffer: output } }] });
+                const encoder = device.createCommandEncoder();
+                const pass = encoder.beginComputePass();
+                pass.setPipeline(compute);
+                pass.setBindGroup(0, bindings);
+                pass.dispatchWorkgroups(indices.length);
+                pass.end();
+                device.queue.submit([encoder.finish()]);
+                const bytes = await readBytes(device, output, output.size);
+                const decoded = Array.from(new Float32Array(bytes.buffer), channel => Math.round(channel * 255));
+                const expected = indices.flatMap(i => modes[i] === "repeat" ? texels[i].slice(0, 4) : texels[i].slice(4));
+                same(check, decoded, expected, "runtime image and sampler combinations");
+                readbacks.push(decoded);
+            }
+            finally { input.destroy(); output.destroy(); }
+        }
+    }
+    finally { textures.forEach(({ texture }) => texture.destroy()); }
+    return { mode: "emulated", evidence: { ...shader.evidence, bindingNumbers, modes, inputs, readbacks } };
+}
+
 async function narrowStorage(context, bits, path)
 {
     const prototype = path === "prototype";
@@ -183,18 +243,12 @@ async function narrowStorage(context, bits, path)
                 old = result.old_value;
             }
         }` } : await translate(context, "int" + bits + "-" + path);
-    if(shader.error)
-    {
-        const width = bits / 8;
-        return blocked(context, shader, new RegExp(String.raw`InvalidTypeWidth\(${width}\)|WidthError\(Invalid\(Uint, ${width}\)\)`));
-    }
-    if(shader.validation) return {
-        mode: "blocked", reason: "WebGPU rejects the wgpu_int16 extension emitted by VX/Naga",
-        evidence: { ...shader.evidence, validation: shader.validation.message },
-    };
+    context.check(!shader.error, shader.error);
+    context.check(prototype || (shader.lowering === "compute" && shader.wgsl.includes("atomicCompareExchangeWeak")),
+        "narrow storage did not use the packed compute lowering");
     const [out] = await dispatch(context, shader, [Uint8Array.from(bytes)]);
     same(context.check, [...out], expected, "int" + bits + " adjacent bytes");
-    return { mode: prototype ? "emulated" : "native", evidence: { ...shader.evidence, bits, before: bytes, after: [...out] } };
+    return { mode: "emulated", evidence: { ...shader.evidence, bits, before: bytes, after: [...out] } };
 }
 
 async function scalarBlockLayout(context, prototype)
@@ -211,12 +265,23 @@ async function scalarBlockLayout(context, prototype)
             data[pair] = data[pair + 1u];
             data[pair + 1u] = x;
         }` } : await translate(context, "scalar-block-layout");
-    if(shader.error) return blocked(context, shader, /Alignment.*MemberOffset.*offset: 4/);
-    const before = [1, 10, 20, 30, 0xabcdef01, 40, 50, 60, 70, 0xfedcba98];
-    const [out] = await dispatch(context, shader, [new Uint32Array(before)]);
-    same(context.check, words(out), [1, 20, 30, 10, 0xabcdef01, 40, 50, 70, 60, 0xfedcba98],
-        "scalar block words");
-    return { mode: prototype ? "emulated" : "native", evidence: { ...shader.evidence, before, after: words(out) } };
+    context.check(!shader.error, shader.error);
+    context.check(prototype || shader.lowering === "compute", "scalar layout did not use the compute lowering");
+    const inputs = [
+        [1, 10, 20, 30, 0xabcdef01, 40, 50, 60, 70, 0xfedcba98],
+        [0, 31, 23, 18, 0xbcdef012, 55, 41, 67, 75, 0xdedcba90],
+    ];
+    const expected = [
+        [1, 20, 30, 10, 0xabcdef01, 40, 50, 70, 60, 0xfedcba98],
+        [0, 23, 18, 31, 0xbcdef012, 41, 55, 67, 75, 0xdedcba90],
+    ];
+    const readbacks = await Promise.all(inputs.map(async before => {
+        const [out] = await dispatch(context, shader, [new Uint32Array(before)]);
+        return words(out);
+    }));
+    readbacks.forEach((after, i) => same(context.check, after, expected[i], "scalar block words"));
+    return { mode: "emulated", evidence: { ...shader.evidence, before: inputs[0], after: readbacks[0],
+        otherIndexBefore: inputs[1], otherIndexAfter: readbacks[1] } };
 }
 
 async function variablePointers(context, prototype)
@@ -232,12 +297,13 @@ async function variablePointers(context, prototype)
                 default: { right[index] += 31u; }
             }
         }` } : await translate(context, "variable-pointers");
-    if(shader.error) return blocked(context, shader, /InvalidArgumentPointerSpace/);
+    context.check(!shader.error, shader.error);
+    context.check(prototype || shader.lowering === "compute", "variable pointers did not use the compute lowering");
     const before = [[101, 7, 103], [201, 202, 19]];
     const after = (await dispatch(context, shader, before.map(row => new Uint32Array(row)))).map(words);
     same(context.check, after[0], [101, 38, 103], "variable pointer to left");
     same(context.check, after[1], [201, 202, 50], "variable pointer to right");
-    return { mode: prototype ? "emulated" : "native", evidence: { ...shader.evidence, before, after } };
+    return { mode: "emulated", evidence: { ...shader.evidence, before, after } };
 }
 
 const subgroupWorkgroupSize = 130;
@@ -288,8 +354,9 @@ async function subgroups(context, clustered, prototype)
     const name = clustered ? "subgroup-clustered" : "subgroup-rotate";
     const shader = prototype ? { evidence: { path: prototypePath }, wgsl: subgroupWGSL(clustered) } :
         await translate(context, name);
-    if(shader.error) return blocked(context, shader, clustered ? /InvalidOperandCount\(GroupNonUniformIAdd, 7\)/ :
-        /UnsupportedExtension\("SPV_KHR_subgroup_rotate"\)|UnsupportedInstruction.*GroupNonUniformRotateKHR/);
+    check(!shader.error, shader.error);
+    check(prototype || (shader.lowering === "compute" && shader.wgsl.includes("subgroupShuffle")),
+        "subgroup operation did not use the compute lowering");
     const declaredMin = adapter.info.subgroupMinSize, declaredMax = adapter.info.subgroupMaxSize;
     if(!device.features.has("subgroups")) return {
         mode: "blocked", reason: "The WebGPU device lacks the subgroups feature",
@@ -357,7 +424,7 @@ async function subgroups(context, clustered, prototype)
     check(partialSubgroups >= subgroupWorkgroups, "partial subgroups were not exercised");
     check(clusterComparisons > 0 && (clustered || fullComparisons > 0), "no defined subgroup results checked");
     return {
-        mode: prototype ? "emulated" : "native",
+        mode: "emulated",
         evidence: { ...shader.evidence, workgroups: subgroupWorkgroups, activeLanes: n, declaredMin, declaredMax,
             subgroupSizes: [...sizes].sort((a, b) => a - b), subgroups: groups.size, partialSubgroups,
             fullComparisons, clusterComparisons, undefinedSources },
@@ -502,6 +569,7 @@ async function vulkanMemoryModel(context)
 
 export const cases = {
     "shaders.spirv16-control": spirvControl,
+    "shaders.sampled-image-array-dynamic": sampledImageArray,
     "shaders.int8-storage": context => narrowStorage(context, 8, "storage"),
     "shaders.int8-arithmetic": context => narrowStorage(context, 8, "arithmetic"),
     "shaders.int8-packed-prototype": context => narrowStorage(context, 8, "prototype"),
@@ -520,5 +588,8 @@ export const cases = {
     "shaders.buffer-device-address-table-prototype": addressTablePrototype,
     "shaders.vulkan-memory-model": vulkanMemoryModel,
     "shaders.vulkan-device-scope-serial": runSerialCompute,
+    "shaders.vulkan-device-scope-bounded-loop": runBoundedLoop,
+    "shaders.vulkan-device-scope-control-barrier": runControlBarrier,
+    "shaders.vulkan-device-scope-fragment-phased": runPhasedFragment,
     "shaders.vulkan-device-scope-phased-prototype": context => runDeviceScopePrototype(context, storage),
 };

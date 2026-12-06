@@ -1,3 +1,7 @@
+import { tiledArrayViews } from "./array-views.mjs";
+import { mappedDescriptors, descriptorStorageLimit } from "./descriptor-mapping.mjs";
+import { vxRuntimeDescriptorIndexing, mappedNarrowStorage } from "./descriptor-indexing.mjs";
+
 const fullscreenVertex = `
     @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
         let position = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
@@ -520,6 +524,14 @@ async function runtimeDescriptorIndexing({ device, readBytes, check }) {
 }
 
 export const cases = {
+    "bindings.tiled-array-views": tiledArrayViews,
+    "bindings.vx-descriptor-mapping": mappedDescriptors,
+    "bindings.vx-compact-descriptor-mapping": context => mappedDescriptors(context, { compact: true }),
+    "bindings.vx-descriptor-mapping-uniform-bank": context => mappedDescriptors(context, { uniformBank: true, large: "one" }),
+    "bindings.vx-large-descriptor-mapping": context => mappedDescriptors(context, { large: "all" }),
+    "bindings.vx-descriptor-storage-limit": descriptorStorageLimit,
+    "bindings.vx-runtime-buffer-descriptor-indexing": vxRuntimeDescriptorIndexing,
+    "bindings.vx-mapped-int8-storage": mappedNarrowStorage,
     "bindings.seven-sets-push256": sevenSetsPush256,
     // Venus already advertises eight per-stage storage buffers. Check that
     // adding the 1.4 uniform limit and push bank preserves those eight slots.
