@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { prepare, ROOT, sha256 } from "../tests/lib/alpine_image.mjs";
 import { DISK_RUNTIME_PACKAGES, disk_cache } from "./alpine_repo.mjs";
 
-const output = path.resolve(process.argv[2] || path.join(ROOT, "../retro-gamingsite/linux/alpine-virt-3.24-x86_64.img"));
+const output = path.resolve(process.argv[2] || path.join(ROOT, "../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img"));
 assert.ok(!fs.existsSync(output), "Output already exists: " + output);
 const repo = path.join(disk_cache, "disk-repo.tar");
 assert.ok(fs.existsSync(repo), "Run node tools/alpine_repo.mjs --set disk first with the same ALPINE_DISK_CACHE");

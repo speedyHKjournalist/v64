@@ -93,7 +93,7 @@ P3 退出条件是所有强制项和已触发的条件项都有实现及行为�
 
 ## 如何开始跑
 
-开发和 3DMark06 验收使用 Alpine Linux 3.24 x86_64 Virtual 版。系统盘为 `~/Desktop/Code/retro-gamingsite/linux/alpine-virt-3.24-x86_64.img`，采用 BIOS/MBR、ext4 和 8 GiB 稀疏 raw 格式。串口 `ttyS0`（115200）可用 `root` 空密码登录。使用异步磁盘的基线运行器把写入放在内存中。要跨启动保存自己的修改，请在镜像副本上启用磁盘写回。
+开发和 3DMark06 验收使用 Alpine Linux 3.24 x86_64 Virtual 版。系统盘为 `~/Desktop/Code/retro-gaming-site/linux/alpine-virt-3.24-x86_64.img`，采用 BIOS/MBR、ext4 和 8 GiB 稀疏 raw 格式。串口 `ttyS0`（115200）可用 `root` 空密码登录。使用异步磁盘的基线运行器把写入放在内存中。要跨启动保存自己的修改，请在镜像副本上启用磁盘写回。
 
 **制作和运行 P0 系统盘。** 从仓库根目录执行。首条命令准备 APK 缓存，可单独用于已有镜像的主机。`alpine_disk.mjs` 供首次制作使用，需要 QEMU x86_64、qemu-img、bsdtar，以及访问 Alpine 和 DXVK 下载源。它校验固定 ISO、DXVK 和包签名，成功启动并验证持久化后才发布镜像，遇到已有输出时退出。构建时安装的软件版本和签名仓库索引哈希保存在客体的 `/var/lib/v86/`。从镜像站重新取包时，以实际包版本和新镜像的散列标记该次运行。
 
@@ -105,7 +105,7 @@ node tools/alpine_disk.mjs
 用同一镜像分别启动硬件和软件 WebGPU 基线，每次都会经两个客体 ICD 运行用例。使用自定义包缓存时，将 `GPU_APK_REPO` 指向该缓存里的 `disk-repo/`。两次运行分别保留日志与状态，以实际检测到的 WebGPU 适配器判定硬件或软件类型。[镜像构建器](../../tools/alpine_disk.mjs) · [能力清单生成说明](../../tests/acceptance/venus/README.md)
 
 ```sh
-export GPU_SYSTEM_DISK="$HOME/Desktop/Code/retro-gamingsite/linux/alpine-virt-3.24-x86_64.img"
+export GPU_SYSTEM_DISK="$HOME/Desktop/Code/retro-gaming-site/linux/alpine-virt-3.24-x86_64.img"
 export GPU_ADAPTER=virtio_gpu GPU_LEVEL=venus GPU_RENDERER=chrome GPU_SCENARIO=venus
 GPU_OUT=build/venus-baseline/metal node tests/x64/linux_gpu.mjs
 GL_SWIFTSHADER=1 GPU_OUT=build/venus-baseline/swiftshader node tests/x64/linux_gpu.mjs

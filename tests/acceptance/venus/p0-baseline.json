@@ -7,7 +7,7 @@
     "format": "raw",
     "virtualBytes": 8589934592,
     "allocatedBytesAtBuild": 1106100224,
-    "sha256": "SHA2-256(../retro-gamingsite/linux/alpine-virt-3.24-x86_64.img)=",
+    "sha256": "83899ea7cf00ead0fba904bdd630362c649953e1b474b8f3dd429ddfed2c6605",
     "installer": "Alpine Virtual x86_64 3.24.0",
     "installedAlpine": "3.24.4",
     "packagesSha256": "e6e2b97e4f2f1cd7132e8b9c8ec232b9c647008c4c2858e04b7724d97f79ead4",
