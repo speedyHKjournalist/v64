@@ -1,0 +1,44 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %data
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %pairs ArrayStride 8
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpMemberDecorate %block 2 Offset 16
+OpMemberDecorate %block 3 Offset 20
+OpMemberDecorate %block 4 Offset 36
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%v2 = OpTypeVector %u32 2
+%v3 = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%pairs = OpTypeArray %v2 %two
+%block = OpTypeStruct %u32 %v3 %u32 %pairs %u32
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_u32 = OpTypePointer StorageBuffer %u32
+%ptr_v2 = OpTypePointer StorageBuffer %v2
+%ptr_v3 = OpTypePointer StorageBuffer %v3
+%data = OpVariable %ptr_block StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%selector_ptr = OpAccessChain %ptr_u32 %data %zero
+%selector = OpLoad %u32 %selector_ptr
+%index = OpBitwiseAnd %u32 %selector %one
+%triple_ptr = OpAccessChain %ptr_v3 %data %one
+%triple = OpLoad %v3 %triple_ptr
+%rotated = OpVectorShuffle %v3 %triple %triple 1 2 0
+OpStore %triple_ptr %rotated
+%pair_ptr = OpAccessChain %ptr_v2 %data %three %index
+%pair = OpLoad %v2 %pair_ptr
+%reversed = OpVectorShuffle %v2 %pair %pair 1 0
+OpStore %pair_ptr %reversed
+OpReturn
+OpFunctionEnd

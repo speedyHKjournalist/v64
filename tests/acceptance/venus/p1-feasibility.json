@@ -1,0 +1,234 @@
+{
+  "date": "2026-12-06",
+  "stage": "P1",
+  "rendererBaseCommit": "c37e56bf54b880a45f2c7c13df81c0e4808c43e9",
+  "decision": "Keep Venus at Vulkan 1.1.0 on both configurations.",
+  "nagaWasmSha256": "e146502a1ae36ddb0a902a7173f581a95e551a03567967bbe01f917a28fa4546",
+  "spirvFixtures": {
+    "version": "1.6",
+    "validator": "SPIRV-Tools v2022.4 ndk-r26, --target-env vulkan1.3",
+    "rebuild": "sh tests/glbridge/venus_p1/spirv/build.sh",
+    "count": 12
+  },
+  "runs": {
+    "metal": {
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3",
+        "description": "Apple M1 Pro",
+        "backend": "metal",
+        "isFallbackAdapter": false
+      },
+      "chrome": "158.0.8127.108",
+      "platform": "macOS 27.2.1",
+      "rawReport": "build/venus-p1/reviewed-metal.json",
+      "rawSha256": "7c3888b86b2bb6bfeaa771ed5c106069c3972d836eb7350576953ab0ddb84b53",
+      "guestManifest": "build/venus-p1/guest-metal/baseline.json",
+      "guestManifestSha256": "40e5f2c06b78f24e7ab7a74a10f58db9ddef60398468a0abe5a1f60456d336f8",
+      "guest": {
+        "lavapipe": "1.4.354",
+        "venus": "1.1.0"
+      },
+      "counts": {
+        "emulated": 13,
+        "blocked": 12,
+        "native": 3
+      },
+      "cases": {
+        "bindings.seven-sets-push256": "emulated",
+        "bindings.uniform-storage-pressure": "blocked",
+        "bindings.array-layers-2048": "native",
+        "bindings.runtime-descriptor-indexing": "emulated",
+        "shaders.spirv16-control": "native",
+        "shaders.int8-storage": "blocked",
+        "shaders.int8-arithmetic": "blocked",
+        "shaders.int8-packed-prototype": "emulated",
+        "shaders.int16-storage": "blocked",
+        "shaders.int16-arithmetic": "blocked",
+        "shaders.int16-packed-prototype": "emulated",
+        "shaders.scalar-block-layout": "blocked",
+        "shaders.scalar-layout-prototype": "emulated",
+        "shaders.variable-pointers": "blocked",
+        "shaders.variable-pointer-prototype": "emulated",
+        "shaders.subgroup-rotate": "blocked",
+        "shaders.subgroup-rotate-prototype": "emulated",
+        "shaders.subgroup-clustered": "blocked",
+        "shaders.subgroup-clustered-prototype": "emulated",
+        "shaders.buffer-device-address": "blocked",
+        "shaders.buffer-device-address-table-prototype": "emulated",
+        "shaders.vulkan-memory-model": "blocked",
+        "graphics.local-read": "emulated",
+        "graphics.bresenham-lines": "emulated",
+        "graphics.large-points": "emulated",
+        "graphics.sample-rate-shading": "native",
+        "graphics.texel-buffers": "emulated",
+        "graphics.host-image-copy": "blocked"
+      },
+      "observations": {
+        "arrayLayers": {
+          "deviceMaxTextureArrayLayers": 2048,
+          "shards": 1,
+          "updatedLayers": [
+            255,
+            256,
+            2047
+          ]
+        },
+        "fragmentStorageBindings": {
+          "requiredStorage": 12,
+          "availableStorage": 8,
+          "adapterStorage": 10
+        },
+        "subgroupRotate": {
+          "activeLanes": 390,
+          "subgroupSizes": [
+            32
+          ],
+          "partialSubgroups": 3
+        },
+        "orderedVsRelaxed": {
+          "identicalWGSL": true,
+          "verifiedTicketPairs": 768,
+          "published": 706,
+          "notPublished": 62,
+          "stale": 0
+        },
+        "lineListMismatchedPixelsBySegment": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "venusHostCopy": {
+          "hostImageCopy": 0,
+          "queues": [
+            {
+              "queueCount": 1,
+              "queueFlags": 7
+            }
+          ],
+          "replies": {
+            "vkTransitionImageLayout": -8,
+            "vkCopyMemoryToImageMESA": -8,
+            "vkCopyImageToMemoryMESA": -8
+          },
+          "hostCopyVxBatches": 0
+        }
+      }
+    },
+    "swiftshader": {
+      "adapter": {
+        "vendor": "google",
+        "architecture": "swiftshader",
+        "description": "SwiftShader Device (LLVM 10.0.0)",
+        "backend": "vulkan",
+        "isFallbackAdapter": true
+      },
+      "chrome": "158.0.8127.108",
+      "platform": "macOS 27.2.1",
+      "rawReport": "build/venus-p1/reviewed-swiftshader.json",
+      "rawSha256": "2ce6b0d4e9e27581cd803875c836ee2f096fabedfa6c3a4b264087373fdf1145",
+      "guestManifest": "build/venus-p1/guest-swiftshader/baseline.json",
+      "guestManifestSha256": "2aba1cca3bc43e118faad00a83b46c41e449472a5512e060443a487cb3bbd0dc",
+      "guest": {
+        "lavapipe": "1.4.354",
+        "venus": "1.1.0"
+      },
+      "counts": {
+        "emulated": 14,
+        "blocked": 12,
+        "native": 2
+      },
+      "cases": {
+        "bindings.seven-sets-push256": "emulated",
+        "bindings.uniform-storage-pressure": "blocked",
+        "bindings.array-layers-2048": "emulated",
+        "bindings.runtime-descriptor-indexing": "emulated",
+        "shaders.spirv16-control": "native",
+        "shaders.int8-storage": "blocked",
+        "shaders.int8-arithmetic": "blocked",
+        "shaders.int8-packed-prototype": "emulated",
+        "shaders.int16-storage": "blocked",
+        "shaders.int16-arithmetic": "blocked",
+        "shaders.int16-packed-prototype": "emulated",
+        "shaders.scalar-block-layout": "blocked",
+        "shaders.scalar-layout-prototype": "emulated",
+        "shaders.variable-pointers": "blocked",
+        "shaders.variable-pointer-prototype": "emulated",
+        "shaders.subgroup-rotate": "blocked",
+        "shaders.subgroup-rotate-prototype": "emulated",
+        "shaders.subgroup-clustered": "blocked",
+        "shaders.subgroup-clustered-prototype": "emulated",
+        "shaders.buffer-device-address": "blocked",
+        "shaders.buffer-device-address-table-prototype": "emulated",
+        "shaders.vulkan-memory-model": "blocked",
+        "graphics.local-read": "emulated",
+        "graphics.bresenham-lines": "emulated",
+        "graphics.large-points": "emulated",
+        "graphics.sample-rate-shading": "native",
+        "graphics.texel-buffers": "emulated",
+        "graphics.host-image-copy": "blocked"
+      },
+      "observations": {
+        "arrayLayers": {
+          "deviceMaxTextureArrayLayers": 256,
+          "shards": 8,
+          "updatedLayers": [
+            255,
+            256,
+            2047
+          ]
+        },
+        "fragmentStorageBindings": {
+          "requiredStorage": 12,
+          "availableStorage": 8,
+          "adapterStorage": 10
+        },
+        "subgroupRotate": {
+          "activeLanes": 390,
+          "subgroupSizes": [
+            4
+          ],
+          "partialSubgroups": 3
+        },
+        "orderedVsRelaxed": {
+          "identicalWGSL": true,
+          "verifiedTicketPairs": 768,
+          "published": 302,
+          "notPublished": 466,
+          "stale": 0
+        },
+        "lineListMismatchedPixelsBySegment": [
+          0,
+          2,
+          0,
+          2,
+          0
+        ],
+        "venusHostCopy": {
+          "hostImageCopy": 0,
+          "queues": [
+            {
+              "queueCount": 1,
+              "queueFlags": 7
+            }
+          ],
+          "replies": {
+            "vkTransitionImageLayout": -8,
+            "vkCopyMemoryToImageMESA": -8,
+            "vkCopyImageToMemoryMESA": -8
+          },
+          "hostCopyVxBatches": 0
+        }
+      }
+    }
+  },
+  "deviceScopeCTS": {
+    "status": "not-run",
+    "cases": 4,
+    "list": "tests/x64/vulkan-cts/p1-memory-model.txt",
+    "release": "vulkan-cts-1.4.7.1",
+    "reason": "Venus reports Vulkan 1.1.0 without VK_KHR_vulkan_memory_model. Neither backend can enable the device-scope memory model in the guest."
+  }
+}

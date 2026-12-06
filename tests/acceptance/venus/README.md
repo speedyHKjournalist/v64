@@ -63,3 +63,43 @@ separate reports for different WebGPU adapters or host runs.
 Its CTS tag provides the mustpass list and configuration rules. The
 inventory indexes requirements and known test links. Release coverage
 requires an applicable mustpass run and evidence for each mandatory row.
+
+## P1 WebGPU feasibility probes
+
+Run each configuration from the repository root. The runner checks the observed
+adapter and compares every case ID and classification with the [recorded
+results](p1-feasibility.json). A missing case, unexpected GPU validation error,
+readback mismatch or changed classification exits nonzero. The full report,
+including inputs, outputs and blocker evidence, is in
+`build/venus-p1/{metal,swiftshader}.json`. Pass a case ID to reproduce one
+probe in isolation. The browser setup is the same as the VX transfer tests.
+
+```sh
+make glbridge
+node tests/acceptance/venus/p1.mjs metal
+node tests/acceptance/venus/p1.mjs swiftshader
+node tests/acceptance/venus/p1.mjs metal shaders.vulkan-memory-model
+```
+
+`native` denotes the tested WebGPU operation. `emulated` denotes a
+mapping or lowering that produced the expected bytes or pixels for the listed
+fixtures. `blocked` records an identified limit or missing behavior. The
+individual evidence describes which path ran (Venus wire, VX translation or
+standalone WebGPU). The advertised guest API and release decision are in the
+[implementation plan](../../../docs/plan/virtio-gpu-vulkan-1.4-plan.md).
+
+The four [device-scope CTS cases](../../x64/vulkan-cts/p1-memory-model.txt) are
+selected from the [pinned mustpass shard](https://github.com/KhronosGroup/VK-GL-CTS/blob/0d18b347943e5e843529a05c95220e27fe30c538/external/vulkancts/mustpass/main/vk-default/memory-model.txt).
+They exercise message passing and write-after-read with coherent atomic RMW
+and noncoherent fence operations. On both P1 guest runs, the Venus ICD
+reported API 1.1.0 and omitted `VK_KHR_vulkan_memory_model` from its device
+extensions. Its device cannot enable the features required by the
+[upstream support check](https://github.com/KhronosGroup/VK-GL-CTS/blob/0d18b347943e5e843529a05c95220e27fe30c538/external/vulkancts/modules/vulkan/memory_model/vktMemoryModelMessagePassing.cpp#L188-L206).
+The P1 record marks these four cases unexecuted. Once the guest can enable
+`vulkanMemoryModel` and `vulkanMemoryModelDeviceScope`, copy the list into
+the guest and run the pinned CTS from its binary/data directory.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json \
+  ./deqp-vk --deqp-caselist-file=/tmp/p1-memory-model.txt --deqp-log-filename=p1-memory-model.qpa
+```

@@ -1,0 +1,89 @@
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpCapability VulkanMemoryModelDeviceScope
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %main "main" %id %state %results
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %id BuiltIn GlobalInvocationId
+OpMemberDecorate %pair 0 Offset 0
+OpMemberDecorate %pair 1 Offset 4
+OpMemberDecorate %pair 2 Offset 8
+OpDecorate %pairs ArrayStride 12
+OpDecorate %state_block Block
+OpMemberDecorate %state_block 0 Offset 0
+OpDecorate %state DescriptorSet 0
+OpDecorate %state Binding 0
+OpDecorate %words ArrayStride 4
+OpDecorate %result_block Block
+OpMemberDecorate %result_block 0 Offset 0
+OpDecorate %results DescriptorSet 0
+OpDecorate %results Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%v3 = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%magic = OpConstant %u32 305419896
+%miss = OpConstant %u32 4294967295
+%release = OpConstant %u32 8260
+%acquire = OpConstant %u32 16450
+%pair = OpTypeStruct %u32 %u32 %u32
+%pairs = OpTypeRuntimeArray %pair
+%words = OpTypeRuntimeArray %u32
+%state_block = OpTypeStruct %pairs
+%result_block = OpTypeStruct %words
+%ptr_state = OpTypePointer StorageBuffer %state_block
+%ptr_results = OpTypePointer StorageBuffer %result_block
+%ptr_word = OpTypePointer StorageBuffer %u32
+%ptr_id = OpTypePointer Input %v3
+%id = OpVariable %ptr_id Input
+%state = OpVariable %ptr_state StorageBuffer
+%results = OpVariable %ptr_results StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%gid = OpLoad %v3 %id
+%x = OpCompositeExtract %u32 %gid 0
+%pair_index = OpShiftRightLogical %u32 %x %one
+%role = OpBitwiseAnd %u32 %x %one
+%parity = OpBitwiseAnd %u32 %pair_index %one
+%is_producer = OpIEqual %bool %role %parity
+%counter = OpAccessChain %ptr_word %state %zero %pair_index %zero
+%payload = OpAccessChain %ptr_word %state %zero %pair_index %one
+%flag = OpAccessChain %ptr_word %state %zero %pair_index %two
+%ticket = OpAtomicIAdd %u32 %counter %one %zero %one
+%result_base = OpIMul %u32 %x %three
+%seen_field = OpIAdd %u32 %result_base %one
+%value_field = OpIAdd %u32 %result_base %two
+%out_ticket = OpAccessChain %ptr_word %results %zero %result_base
+%out_seen = OpAccessChain %ptr_word %results %zero %seen_field
+%out_value = OpAccessChain %ptr_word %results %zero %value_field
+OpStore %out_ticket %ticket
+OpSelectionMerge %exit None
+OpBranchConditional %is_producer %producer %consumer
+%producer = OpLabel
+%value = OpIAdd %u32 %magic %pair_index
+OpAtomicStore %payload %one %zero %value
+OpAtomicStore %flag %one %release %one
+OpBranch %exit
+%consumer = OpLabel
+%seen = OpAtomicLoad %u32 %flag %one %acquire
+%observed = OpIEqual %bool %seen %one
+OpStore %out_seen %seen
+OpSelectionMerge %consumer_exit None
+OpBranchConditional %observed %load %skip
+%load = OpLabel
+%received = OpAtomicLoad %u32 %payload %one %zero
+OpStore %out_value %received
+OpBranch %consumer_exit
+%skip = OpLabel
+OpStore %out_value %miss
+OpBranch %consumer_exit
+%consumer_exit = OpLabel
+OpBranch %exit
+%exit = OpLabel
+OpReturn
+OpFunctionEnd

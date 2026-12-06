@@ -1,0 +1,57 @@
+OpCapability Shader
+OpCapability PhysicalStorageBufferAddresses
+OpMemoryModel PhysicalStorageBuffer64 GLSL450
+OpEntryPoint GLCompute %main "main" %params %id
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %id BuiltIn GlobalInvocationId
+OpMemberDecorate %record 0 Offset 0
+OpMemberDecorate %record 1 Offset 8
+OpMemberDecorate %record 2 Offset 12
+OpDecorate %records ArrayStride 16
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %params DescriptorSet 0
+OpDecorate %params Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%bool = OpTypeBool
+%v2 = OpTypeVector %u32 2
+%v3 = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%record = OpTypeStruct %v2 %u32 %u32
+%records = OpTypeRuntimeArray %record
+%block = OpTypeStruct %records
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_v2 = OpTypePointer StorageBuffer %v2
+%ptr_u32 = OpTypePointer StorageBuffer %u32
+%ptr_target = OpTypePointer PhysicalStorageBuffer %u32
+%ptr_input = OpTypePointer Input %v3
+%params = OpVariable %ptr_block StorageBuffer
+%id = OpVariable %ptr_input Input
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%gid = OpLoad %v3 %id
+%row = OpCompositeExtract %u32 %gid 0
+%addr_ptr = OpAccessChain %ptr_v2 %params %zero %row %zero
+%offset_ptr = OpAccessChain %ptr_u32 %params %zero %row %one
+%delta_ptr = OpAccessChain %ptr_u32 %params %zero %row %two
+%address = OpLoad %v2 %addr_ptr
+%offset32 = OpLoad %u32 %offset_ptr
+%lo = OpCompositeExtract %u32 %address 0
+%hi = OpCompositeExtract %u32 %address 1
+%adjusted_lo = OpIAdd %u32 %lo %offset32
+%wrapped = OpULessThan %bool %adjusted_lo %lo
+%carry = OpSelect %u32 %wrapped %one %zero
+%adjusted_hi = OpIAdd %u32 %hi %carry
+%adjusted = OpCompositeConstruct %v2 %adjusted_lo %adjusted_hi
+%ptr = OpBitcast %ptr_target %adjusted
+%old = OpLoad %u32 %ptr Aligned 4
+%delta = OpLoad %u32 %delta_ptr
+%new = OpIAdd %u32 %old %delta
+OpStore %ptr %new Aligned 4
+OpStore %addr_ptr %adjusted
+OpReturn
+OpFunctionEnd

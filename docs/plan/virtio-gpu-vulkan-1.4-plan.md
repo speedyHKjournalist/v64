@@ -2,7 +2,7 @@
 
 目标是在 v86 的 **x86_64 Linux 客体**中，通过 Mesa Venus、virtio-gpu 和浏览器 WebGPU，向应用提供满足 Vulkan 1.4 核心规范的物理设备。应用验收使用 **3DMark06**，经 Wine 和 32 位 DXVK 的 Direct3D 9 路径完成默认计分测试。发布 Vulkan 1.4 的依据是核心要求和适用的 Vulkan CTS 结果。
 
-**P0 已通过（2026-12-06）。** 从 `0937c5bde` 开始开发，制作了 Alpine 3.24.4 系统盘。Apple M1 Pro Metal 和 SwiftShader 上的两次独立启动中，客体 Venus（Vulkan 1.1.0）和 lavapipe（1.4.354）分别通过全部 27 个用例。故意失败以及返回 0 的提前退出均被宿主判为失败。设备与协议回归覆盖 15 组设备检查、17 个 Mesa 请求向量和 8 个回复向量。P1–P4、Vulkan 1.4 CTS 和 3DMark06 仍待执行。[P0 镜像、设备身份和测试记录](../../tests/acceptance/venus/p0-baseline.json) · [2,328 项能力清单的生成与读取](../../tests/acceptance/venus/README.md)
+**P0 已通过（2026-12-06）。** 从 `0937c5bde` 开始开发，制作了 Alpine 3.24.4 系统盘。Apple M1 Pro Metal 和 SwiftShader 上的两次独立启动中，客体 Venus（Vulkan 1.1.0）和 lavapipe（1.4.354）分别通过全部 27 个用例。故意失败以及返回 0 的提前退出均被宿主判为失败。设备与协议回归覆盖 15 组设备检查、17 个 Mesa 请求向量和 8 个回复向量。P1 实测见下节。P2–P4、Vulkan 1.4 CTS 和 3DMark06 仍待执行。[P0 镜像、设备身份和测试记录](../../tests/acceptance/venus/p0-baseline.json) · [2,328 项能力清单的生成与读取](../../tests/acceptance/venus/README.md)
 
 ## 起点与已知差距
 
@@ -37,6 +37,21 @@
 | 主机图像拷贝或第二队列 | 有图形队列的 1.4 设备要支持 `hostImageCopy` 或额外的 transfer-capable queue。优先验证现有单队列上的主机拷贝，覆盖 Venus 的 `vkCopyMemoryToImageMESA` / `vkCopyImageToMemoryMESA`、行距与布局。若选择第二队列，则验证双队列依赖、wait-before-signal 和内存可见性。[1.4 条件要求](https://docs.vulkan.org/spec/latest/appendices/versions.html) |
 
 P1 的决策点是确定首发支持的浏览器和后端组合。如果强制行为没有正确实现路径，记录最小失败用例，维持该组合已经验证的设备版本。可继续交付已完成的扩展和 DXVK 里程碑。切换到宿主原生 Vulkan 渲染器将改变浏览器部署方式，需要另立设计。
+
+#### P1 实测与版本决策（2026-12-06）
+
+**两个目标后端都维持 Venus 1.1.0。** 在 Chrome 158 的 Apple M1 Pro / Metal 与 SwiftShader / Vulkan 上，部分要求已有可运行的 WebGPU 原型。当前 VX 转译无法保留设备作用域的原子顺序，现有单队列 Venus 模型也无法执行主机图像拷贝。此次验证足以否决这两个配置直接公开 Vulkan 1.4。[逐例结果](../../tests/acceptance/venus/p1-feasibility.json) · [双后端与单例复现](../../tests/acceptance/venus/README.md#p1-webgpu-feasibility-probes)
+
+| 原型 | GPU 回读与发布影响 |
+| --- | --- |
+| 绑定组合 | 两端同一次 draw 验证了 7 个逻辑 set、15 个 UBO、拆分的 sampler 和 256 字节 push constants，第二次 draw 只更新最高 set 和 push 末尾 4 字节。保留客体已报告的 8 个 SSBO 时，当前溢出策略共需 12 个片元阶段存储绑定，两端 adapter 上限都是 10。 |
+| 数组与动态索引 | Metal 原生提供 2048 层。SwiftShader 以 8 张 256 层纹理完成边界层的采样、视图、附件写回和跨分片拷贝，16 个采样绑定只够容纳两张这种完整逻辑视图。两端均验证了定长描述符数组的运行时动态一致索引。多视图组合及一般着色器重写仍待实现。 |
+| 着色器 | 基础 SPIR-V 1.6 着色器经实际 VX/Naga 转译并回读。窄整数、标量布局、变量指针、子组 rotate 与 clustered 的定向夹具在当前转译路径遇阻。同组的手写 WGSL 验证了窄写保护相邻字节、标量偏移、指针选择和活动 lane 的子组结果。 |
+| 寻址与内存模型 | 两个目标缓冲的 64 位地址表原型通过跨提交和序列化后重建测试，含加法进位与宿主绑定换位。真实物理指针 SPIR-V 的 VX 翻译仍失败。带设备作用域 acquire/release 的程序和 relaxed 对照生成相同 WGSL，跨工作组的可见性没有实现保证。[WGSL 内存语义](https://www.w3.org/TR/WGSL/#memory-semantics) · [Vulkan 各版本要求](https://docs.vulkan.org/spec/latest/appendices/versions.html) |
+| 图形 | 单采样颜色附件拆 pass 后按顺序读取和重映射、Bresenham 线、大点扩展、4 种 texel buffer 格式均通过像素或字节对照。4× 逐样本着色可原生回读。SwiftShader 的原生线在两个逆向样例出现端点差异。 |
+| 主机拷贝与队列 | 两端的 WebGPU staging 均能按不同的行距、层距双向拷贝。Venus 协议用例实际创建并绑定图像，布局转换和两个 MESA 拷贝命令均返回 `VK_ERROR_FEATURE_NOT_PRESENT`，设备只有一个队列。 |
+
+从修正路径的 Alpine 系统盘分别在两端启动，Venus 1.1.0 和 lavapipe 1.4.354 各通过 27 项。Venus 缺少 `VK_KHR_vulkan_memory_model`，客体不能启用这组定向 CTS 所需的设备作用域特性。已固定 4 个消息传递与读写排序用例，执行状态为未运行；待实现后须在 Venus 上取得 QPA。原型地址表的序列化也仍需通过 v86 客体快照验收。[定向 CTS 清单](../../tests/x64/vulkan-cts/p1-memory-model.txt)
 
 ### P2　补齐 1.2、1.3 语义，贯通 DXVK 的首条渲染路径
 
