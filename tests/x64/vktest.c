@@ -2,7 +2,7 @@
 // linux_gpu.mjs, scenario venus): virtio-gpu's Venus and, as the reference,
 // lavapipe. Each test checks its results against what they must be:
 //
-//     VK_ICD_FILENAMES=<icd> vktest [test...]
+//     VK_DRIVER_FILES=<icd> vktest [--api 1.1|1.2|1.3|1.4] [test...]
 //
 // prints "VKTEST <name> ok" or "VKTEST <name> FAIL <what>", then
 // "VKTEST done <n> failures".
@@ -55,6 +55,7 @@ static const void *flat_next;
 static VkPhysicalDeviceMemoryProperties memory_properties;
 static int failures;
 static int timeline_semaphores;
+static uint32_t requested_api = VK_API_VERSION_1_1;
 static char failure[256];
 
 #define CHECK(x) do { VkResult r_ = (x); if(r_ != VK_SUCCESS) { printf("VKTEST error %s: %d\n", #x, r_); return 1; } } while(0)
@@ -70,7 +71,7 @@ static void sprintf_like(char *out, const char *text, ...)
 
 static int setup(void)
 {
-    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "vktest", .apiVersion = VK_API_VERSION_1_1 };
+    VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "vktest", .apiVersion = requested_api };
     VkInstanceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app };
     CHECK(vkCreateInstance(&info, 0, &instance));
     uint32_t count = 1;
@@ -78,41 +79,76 @@ static int setup(void)
     if((r != VK_SUCCESS && r != VK_INCOMPLETE) || !count) { printf("VKTEST error: no physical device\n"); return 1; }
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
-    printf("VKTEST device %s, Vulkan %u.%u.%u\n", props.deviceName, props.apiVersion >> 22, props.apiVersion >> 12 & 1023, props.apiVersion & 4095);
+    printf("VKTEST device %s, Vulkan %u.%u.%u\n", props.deviceName,
+        VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion));
+    if(props.apiVersion < requested_api)
+    {
+        printf("VKTEST error: device API is below requested Vulkan 1.%u\n", VK_API_VERSION_MINOR(requested_api));
+        return 1;
+    }
     vkGetPhysicalDeviceMemoryProperties(physical, &memory_properties);
     float priority = 1;
     VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = 0,
         .queueCount = 1, .pQueuePriorities = &priority };
-    // VK_KHR_timeline_semaphore, when there is
+    const int core_timeline = requested_api >= VK_API_VERSION_1_2;
+    const int core_dynamic = requested_api >= VK_API_VERSION_1_3;
     uint32_t extension_count = 0;
-    vkEnumerateDeviceExtensionProperties(physical, 0, &extension_count, 0);
+    CHECK(vkEnumerateDeviceExtensionProperties(physical, 0, &extension_count, 0));
     VkExtensionProperties *extensions = calloc(extension_count + 1, sizeof *extensions);
-    vkEnumerateDeviceExtensionProperties(physical, 0, &extension_count, extensions);
+    if(!extensions) return 1;
+    r = vkEnumerateDeviceExtensionProperties(physical, 0, &extension_count, extensions);
+    int driver_properties = props.apiVersion >= VK_API_VERSION_1_2;
     for(uint32_t i = 0; i < extension_count; i++)
     {
         if(!strcmp(extensions[i].extensionName, "VK_KHR_timeline_semaphore")) timeline_semaphores = 1;
         if(!strcmp(extensions[i].extensionName, "VK_KHR_dynamic_rendering")) dynamic_rendering = 1;
+        if(!strcmp(extensions[i].extensionName, "VK_KHR_driver_properties")) driver_properties = 1;
     }
     free(extensions);
-    // and VK_KHR_dynamic_rendering (with what it needs)
+    CHECK(r);
+    if(driver_properties)
+    {
+        VkPhysicalDeviceDriverProperties driver = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        VkPhysicalDeviceProperties2 props2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver };
+        vkGetPhysicalDeviceProperties2(physical, &props2);
+        printf("VKTEST driver %u %s\n", (unsigned)driver.driverID, driver.driverName);
+    }
+
+    // Promoted features still have to be explicitly enabled on the device.
     const char *enabled[4];
     uint32_t enabled_count = 0;
     void *chain = 0;
-    VkPhysicalDeviceDynamicRenderingFeatures dynamic_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES,
-        .dynamicRendering = VK_TRUE };
-    VkPhysicalDeviceTimelineSemaphoreFeatures timeline_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-        .timelineSemaphore = VK_TRUE };
+    VkPhysicalDeviceDynamicRenderingFeatures dynamic_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+    if(dynamic_rendering || core_dynamic)
+    {
+        dynamic_features.pNext = chain;
+        chain = &dynamic_features;
+    }
+    if(timeline_semaphores || core_timeline)
+    {
+        timeline_features.pNext = chain;
+        chain = &timeline_features;
+    }
+    VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = chain };
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    dynamic_rendering = dynamic_features.dynamicRendering;
+    timeline_semaphores = timeline_features.timelineSemaphore;
+    chain = 0;
     if(dynamic_rendering)
     {
-        enabled[enabled_count++] = "VK_KHR_dynamic_rendering";
-        enabled[enabled_count++] = "VK_KHR_depth_stencil_resolve";
-        enabled[enabled_count++] = "VK_KHR_create_renderpass2";
+        if(!core_dynamic) enabled[enabled_count++] = "VK_KHR_dynamic_rendering";
+        if(!core_timeline)
+        {
+            enabled[enabled_count++] = "VK_KHR_depth_stencil_resolve";
+            enabled[enabled_count++] = "VK_KHR_create_renderpass2";
+        }
         dynamic_features.pNext = chain;
         chain = &dynamic_features;
     }
     if(timeline_semaphores)
     {
-        enabled[enabled_count++] = "VK_KHR_timeline_semaphore";
+        if(!core_timeline) enabled[enabled_count++] = "VK_KHR_timeline_semaphore";
         timeline_features.pNext = chain;
         chain = &timeline_features;
     }
@@ -531,9 +567,10 @@ static int test_timeline(void)
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &values, .waitSemaphoreCount = 1, .pWaitSemaphores = &timeline,
         .pWaitDstStageMask = &stage, .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &timeline };
-    PFN_vkGetSemaphoreCounterValue get = (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr(device, "vkGetSemaphoreCounterValueKHR");
-    PFN_vkSignalSemaphore host_signal = (PFN_vkSignalSemaphore)vkGetDeviceProcAddr(device, "vkSignalSemaphoreKHR");
-    PFN_vkWaitSemaphores host_wait = (PFN_vkWaitSemaphores)vkGetDeviceProcAddr(device, "vkWaitSemaphoresKHR");
+    const int core = requested_api >= VK_API_VERSION_1_2;
+    PFN_vkGetSemaphoreCounterValue get = (PFN_vkGetSemaphoreCounterValue)vkGetDeviceProcAddr(device, core ? "vkGetSemaphoreCounterValue" : "vkGetSemaphoreCounterValueKHR");
+    PFN_vkSignalSemaphore host_signal = (PFN_vkSignalSemaphore)vkGetDeviceProcAddr(device, core ? "vkSignalSemaphore" : "vkSignalSemaphoreKHR");
+    PFN_vkWaitSemaphores host_wait = (PFN_vkWaitSemaphores)vkGetDeviceProcAddr(device, core ? "vkWaitSemaphores" : "vkWaitSemaphoresKHR");
     if(!get || !host_signal || !host_wait) { EXPECT(0, "no timeline semaphore functions"); return 0; }
     CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
     uint64_t value = 99;
@@ -1481,9 +1518,10 @@ static int test_storage_image(void)
 /** VK_KHR_dynamic_rendering: a clear and a draw into an image view, no render pass object */
 static int test_dynamic_rendering(void)
 {
-    if(!dynamic_rendering) { EXPECT(0, "VK_KHR_dynamic_rendering is not offered"); return 0; }
-    PFN_vkCmdBeginRenderingKHR begin_rendering = (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(device, "vkCmdBeginRenderingKHR");
-    PFN_vkCmdEndRenderingKHR end_rendering = (PFN_vkCmdEndRenderingKHR)vkGetDeviceProcAddr(device, "vkCmdEndRenderingKHR");
+    if(!dynamic_rendering) { EXPECT(0, "dynamicRendering is not offered"); return 0; }
+    const int core = requested_api >= VK_API_VERSION_1_3;
+    PFN_vkCmdBeginRendering begin_rendering = (PFN_vkCmdBeginRendering)vkGetDeviceProcAddr(device, core ? "vkCmdBeginRendering" : "vkCmdBeginRenderingKHR");
+    PFN_vkCmdEndRendering end_rendering = (PFN_vkCmdEndRendering)vkGetDeviceProcAddr(device, core ? "vkCmdEndRendering" : "vkCmdEndRenderingKHR");
     if(!begin_rendering || !end_rendering) { EXPECT(0, "no vkCmdBeginRenderingKHR"); return 0; }
     Image color = image(VK_FORMAT_R8G8B8A8_UNORM, SIZE, SIZE, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     VkImageView view = view_of(&color, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1563,16 +1601,55 @@ int main(int argc, char **argv, char **envp)
         for(unsigned i = 0; i < sizeof TESTS / sizeof TESTS[0]; i++) printf("%s\n", TESTS[i].name);
         return 0;
     }
+    int first_case = 1, inject_fail = 0, inject_early_exit = 0;
+    while(first_case + 1 < argc)
+    {
+        const char *option = argv[first_case], *value = argv[first_case + 1];
+        if(!strcmp(option, "--api"))
+        {
+            if(!strcmp(value, "1.1")) requested_api = VK_API_VERSION_1_1;
+            else if(!strcmp(value, "1.2")) requested_api = VK_API_VERSION_1_2;
+            else if(!strcmp(value, "1.3")) requested_api = VK_API_VERSION_1_3;
+            else if(!strcmp(value, "1.4")) requested_api = VK_API_VERSION_1_4;
+            else { printf("VKTEST error: unknown API %s\n", value); return 2; }
+        }
+        else if(!strcmp(option, "--inject"))
+        {
+            if(!strcmp(value, "fail")) inject_fail = 1;
+            else if(!strcmp(value, "early-exit")) inject_early_exit = 1;
+            else { printf("VKTEST error: unknown injection %s\n", value); return 2; }
+        }
+        else break;
+        first_case += 2;
+    }
+    unsigned selected[sizeof TESTS / sizeof TESTS[0]] = { 0 };
+    for(int j = first_case; j < argc; j++)
+    {
+        unsigned i = 0;
+        while(i < sizeof TESTS / sizeof TESTS[0] && strcmp(argv[j], TESTS[i].name)) i++;
+        if(i == sizeof TESTS / sizeof TESTS[0] || selected[i])
+        {
+            printf("VKTEST error: unknown or repeated case %s\n", argv[j]);
+            return 2;
+        }
+        selected[i] = 1;
+    }
+    printf("VKTEST requested Vulkan 1.%u\n", VK_API_VERSION_MINOR(requested_api));
     if(setup()) return 1;
     for(unsigned i = 0; i < sizeof TESTS / sizeof TESTS[0]; i++)
     {
-        int wanted = argc < 2;
-        for(int j = 1; j < argc; j++) wanted |= !strcmp(argv[j], TESTS[i].name);
-        if(!wanted) continue;
+        if(first_case < argc && !selected[i]) continue;
         failure[0] = 0;
         printf("VKTEST start %s\n", TESTS[i].name);
         fflush(0);
+        // A premature success status must still fail the host's completeness checks.
+        if(inject_early_exit) return 0;
         int error = TESTS[i].run();
+        if(inject_fail)
+        {
+            EXPECT(0, "injected failure");
+            inject_fail = 0;
+        }
         if(error || failure[0])
         {
             failures++;

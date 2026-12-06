@@ -7,7 +7,7 @@
 //     tar -xf /dev/sda -C /mnt/repo
 //     apk add --no-network --repository /mnt/repo/main --repository /mnt/repo/community <packages>
 //
-//     node tools/alpine_repo.mjs [--arch x86_64|aarch64|armv7] [--set gpu|jit|sys|kbuild|aarch32|glref]
+//     node tools/alpine_repo.mjs [--arch x86_64|aarch64|armv7] [--set gpu|jit|sys|disk|kbuild|aarch32|glref]
 //
 // --set gpu (the default): Mesa and the GPU test programs, for the display
 // adapters' tests (tests/x64/linux_gpu.mjs). Alpine 3.24's Mesa (26.1) has
@@ -29,6 +29,8 @@
 // openssl, ssl_client), the kernel package (the virt
 // ISO has none), the empty firmware set, and setup-disk's own tools
 // (tests/a64/linux_install.mjs, P5.4).
+// --set disk: BIOS system installer, Vulkan, Weston and Wine for tools/alpine_disk.mjs.
+// ALPINE_DISK_CACHE can override the x86_64 build directory for this set.
 //
 // --set kbuild: what building Linux needs (tools/a64_kernel.mjs, P8.6: the
 // 16 and 64 KiB kernels, built natively in an Alpine aarch64 VM), and what
@@ -64,6 +66,10 @@ export const GLREF_PACKAGES = ["nodejs", "build-base", "mesa-dev", "mesa-egl", "
 export const JIT_PACKAGES = ["nodejs", "openjdk21-jdk", "luajit", "pcre2-tools"];
 /** setup-disk -m sys from the virt ISO: its kernel and firmware packages */
 export const SYS_PACKAGES = ["alpine-base", "openssl", "ssl_client", "linux-virt", "linux-firmware-none", "e2fsprogs", "sfdisk"];
+/** Graphics and Wine packages installed on the x86_64 BIOS system disk */
+export const DISK_RUNTIME_PACKAGES = ["mesa-vulkan-virtio", "mesa-vulkan-swrast", "vulkan-loader", "vulkan-tools",
+    "weston", "weston-backend-drm", "weston-shell-desktop", "seatd", "wine", "xwayland"];
+const DISK_PACKAGES = [...SYS_PACKAGES, "grub-bios", ...DISK_RUNTIME_PACKAGES];
 /** Building Linux in Alpine (tools/a64_kernel.mjs): the toolchain and the kernel build's own needs */
 export const KBUILD_PACKAGES = ["build-base", "bash", "bison", "flex", "gawk", "perl", "bc", "openssl-dev", "elfutils-dev",
     "linux-headers", "findutils", "diffutils", "sed", "xz", "tar", "gmp-dev", "mpc1-dev", "mpfr-dev", "e2fsprogs",
@@ -77,6 +83,7 @@ export const AARCH32_PACKAGES = ["busybox", "musl-utils", "openssl", "lua5.4", "
 const LIVE_WORLD = ["openssl", "ssl_client"];
 /** Where a set's repository and image go */
 export const output_directory = arch => path.join(ROOT, arch === "aarch64" || arch === "armv7" ? "build/a64-linux" : "build/x64-linux");
+export const disk_cache = path.resolve(process.env.ALPINE_DISK_CACHE || path.join(ROOT, "build/x64-linux"));
 
 /** Extract the APKINDEX member of a gzipped tar */
 export function apkindex(tar_gz)
@@ -255,10 +262,11 @@ if(process.argv[1] && path.resolve(process.argv[1]) === url.fileURLToPath(import
     const arch = option("--arch", "x86_64");
     const set = option("--set", "gpu");
     if(!["x86_64", "aarch64", "armv7"].includes(arch)) throw new Error("--arch: x86_64, aarch64 or armv7");
-    if(!["gpu", "jit", "sys", "kbuild", "aarch32", "glref"].includes(set)) throw new Error("--set: gpu, jit, sys, kbuild, aarch32 or glref");
+    if(!["gpu", "jit", "sys", "disk", "kbuild", "aarch32", "glref"].includes(set)) throw new Error("--set: gpu, jit, sys, disk, kbuild, aarch32 or glref");
     if((arch === "armv7") !== (set === "aarch32")) throw new Error("--set aarch32 is --arch armv7's, and its only one");
-    const out = path.join(output_directory(arch), set + "-repo");
-    await build_repo("v3.24", out, { gpu: PACKAGES, jit: JIT_PACKAGES, sys: SYS_PACKAGES, kbuild: KBUILD_PACKAGES, aarch32: AARCH32_PACKAGES, glref: GLREF_PACKAGES }[set], arch);
+    if(set === "disk" && arch !== "x86_64") throw new Error("--set disk requires --arch x86_64");
+    const out = path.join(set === "disk" ? disk_cache : output_directory(arch), set + "-repo");
+    await build_repo("v3.24", out, { gpu: PACKAGES, jit: JIT_PACKAGES, sys: SYS_PACKAGES, disk: DISK_PACKAGES, kbuild: KBUILD_PACKAGES, aarch32: AARCH32_PACKAGES, glref: GLREF_PACKAGES }[set], arch);
     if(set === "gpu") await build_repo("v3.23", path.join(out, "v3.23"), VIRGL_PACKAGES, arch);
 
     // A ustar image on the disk (as for tests/x64/linux_boot.mjs's probes):

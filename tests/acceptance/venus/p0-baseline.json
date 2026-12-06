@@ -1,0 +1,159 @@
+{
+  "date": "2026-12-06",
+  "stage": "P0",
+  "baseCommit": "0937c5bde65f49e890de740040a76f2d5d80faea",
+  "image": {
+    "file": "alpine-virt-3.24-x86_64.img",
+    "format": "raw",
+    "virtualBytes": 8589934592,
+    "allocatedBytesAtBuild": 1106100224,
+    "sha256": "SHA2-256(../retro-gamingsite/linux/alpine-virt-3.24-x86_64.img)=",
+    "installer": "Alpine Virtual x86_64 3.24.0",
+    "installedAlpine": "3.24.4",
+    "packagesSha256": "e6e2b97e4f2f1cd7132e8b9c8ec232b9c647008c4c2858e04b7724d97f79ead4",
+    "apkIndexes": {
+      "main/x86_64/APKINDEX.tar.gz": "dc4a930053c4181b5294f0edf94384a759468f0d3afd634adf59f3bfc3b57c61",
+      "community/x86_64/APKINDEX.tar.gz": "d909b3a2bd102d9fcc1e11f85127dc7eface34347b694b73022f3635d015b237"
+    },
+    "kernel": "6.18.66-0-virt",
+    "mesa": "26.1.6-r0",
+    "wine": "11.0-r0",
+    "dxvk": "2.4",
+    "d3d9Sha256": "b2c451064705afa824b6b24e71b7bfa5dccbce92c326665a30482908abd6ec5c",
+    "checks": [
+      "read-only e2fsck",
+      "QEMU BIOS boot and persistence after restart",
+      "v86 BIOS boot and persistence after restart on a writable copy",
+      "unmodified base disk digest after read-only guest runs"
+    ],
+    "logs": "build/venus-baseline/image"
+  },
+  "runs": {
+    "metal": {
+      "manifest": "build/venus-baseline/review/metal/baseline.json",
+      "manifestSha256": "5d21eaaf9c87b1a67e7dfe43d732bfcd842fcbd0876a976dd066360f84719193",
+      "hostExit": 0,
+      "browser": "Google Chrome 158.0.8127.108",
+      "adapter": "Apple M1 Pro",
+      "backend": "metal",
+      "type": "integrated GPU",
+      "fallback": false,
+      "vxBatches": 53,
+      "drivers": {
+        "lavapipe": {
+          "device": "llvmpipe (LLVM 22.1.3, 128 bits)",
+          "api": "1.4.354",
+          "driverID": 13,
+          "passed": 27,
+          "vktestSha256": "b8bc7b84bb44a11efca28920675b756ad1037f074777f6b09d4a3f81c759c109",
+          "vulkaninfoSha256": "315d3c7aa4698678e420f49dd6b29a59735ed5f112a32ffe6ddbfa4a711059c5"
+        },
+        "venus": {
+          "device": "Virtio-GPU Venus (v86 WebGPU)",
+          "api": "1.1.0",
+          "driverID": 22,
+          "passed": 27,
+          "vktestSha256": "8438810f878a866c0edb188d89cfa4629bb52ee0cb8e5a5b0376275121acd99b",
+          "vulkaninfoSha256": "b9635ceda13182bf26d910ea742b4c24d0eebde56e4ef26f51c32b0cdb63e0b0"
+        }
+      },
+      "inventoryReport": "build/venus-inventory/review-metal.json"
+    },
+    "swiftshader": {
+      "manifest": "build/venus-baseline/review/swiftshader/baseline.json",
+      "manifestSha256": "ed0e0f760177f66abcc5461733cb45a6c79052c2b7349011e79d708a92611e74",
+      "hostExit": 0,
+      "browser": "Google Chrome 158.0.8127.108",
+      "adapter": "SwiftShader Device (LLVM 10.0.0)",
+      "backend": "vulkan",
+      "type": "CPU",
+      "fallback": true,
+      "vxBatches": 53,
+      "drivers": {
+        "lavapipe": {
+          "device": "llvmpipe (LLVM 22.1.3, 128 bits)",
+          "api": "1.4.354",
+          "driverID": 13,
+          "passed": 27,
+          "vktestSha256": "b5d7769ece29d6a86705adf3bb6ceb15374aad63c57c4db6364f7563fca1981c",
+          "vulkaninfoSha256": "f5fb01fd8cc545a2b4d5936a06bb62e9d00e49fc5928d241bed7839cbf040a27"
+        },
+        "venus": {
+          "device": "Virtio-GPU Venus (v86 WebGPU)",
+          "api": "1.1.0",
+          "driverID": 22,
+          "passed": 27,
+          "vktestSha256": "c722c231b50f0e855a00ea40ed72492a359ce6f298635a82c3a323e1f224347a",
+          "vulkaninfoSha256": "b9635ceda13182bf26d910ea742b4c24d0eebde56e4ef26f51c32b0cdb63e0b0"
+        }
+      },
+      "inventoryReport": "build/venus-inventory/review-swiftshader.json"
+    }
+  },
+  "negativeControls": {
+    "inject-fail": {
+      "manifest": "build/venus-baseline/verified/inject-fail/baseline.json",
+      "manifestSha256": "93393648fe3fa9ba8b8ecf3f4248d61b324d1fdbcd41c4236404f3f5d0c5cfa6",
+      "hostExit": 1,
+      "lavapipeControlPassed": true,
+      "venusGuestExit": 1,
+      "failedCheck": "venus: vktest guest exit code",
+      "cases": [
+        "buffer-copy"
+      ]
+    },
+    "inject-early-exit": {
+      "manifest": "build/venus-baseline/verified/inject-early-exit/baseline.json",
+      "manifestSha256": "dec85c25e31ba1465d3f0767aa72b77f74c6f5142d3db7304c9f5c7ca34d7744",
+      "hostExit": 1,
+      "lavapipeControlPassed": true,
+      "venusGuestExit": 0,
+      "failedCheck": "venus: vktest final summary",
+      "cases": [
+        "buffer-copy"
+      ]
+    }
+  },
+  "vktestCases": [
+    "buffer-copy",
+    "fill-update",
+    "image-roundtrip",
+    "image-mip-region",
+    "clear-color",
+    "clear-depth",
+    "copy-image",
+    "blit",
+    "resolve",
+    "fence",
+    "timeline",
+    "semaphores",
+    "events",
+    "remap",
+    "draw",
+    "depth",
+    "blend-msaa",
+    "texture",
+    "compute",
+    "clear-attachments",
+    "vkcube-shaders",
+    "queries",
+    "secondary",
+    "indirect",
+    "mipmaps",
+    "storage-image",
+    "dynamic-rendering"
+  ],
+  "vktestElfSha256": "911f15cec694131d30d2c2bc7656fb1040f60d0e7dfc85e2eea67dae4d457187",
+  "inventory": {
+    "requirementRows": 2328,
+    "pinnedSources": "sources.json",
+    "faultControlReports": "build/venus-inventory/verified/"
+  },
+  "api14Probe": {
+    "path": "build/venus-baseline/final/api-1.4",
+    "requestedApi": "1.4",
+    "lavapipe": "timeline and dynamic-rendering passed",
+    "venus": "physical device API below the requested 1.4"
+  },
+  "scope": "Vulkan 1.1 Venus baseline. Vulkan 1.4 CTS and 3DMark06 are pending."
+}

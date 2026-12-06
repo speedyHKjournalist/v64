@@ -21,9 +21,13 @@
 // vgpu9 records the 3D batches into <out>/trace.bin (tests/x64/gpu_trace.mjs),
 // or with GPU_RENDERER=chrome draws them on the GPU of a headless Chrome
 // GPU_OUT: the output directory (default build/x64-linux/gpu-<adapter>[-<level>]/)
+// x86_64 Venus: GPU_SYSTEM_DISK boots an installed Alpine image with both ICDs
+// and vulkan-tools. GPU_APK_REPO selects unpacked APKs for cross-linking vktest.
+// VKTEST_API selects 1.1–1.4, VKTEST_ONLY selects cases, and VKTEST_INJECT
+// (fail or early-exit) exercises the host's failure checks with the Venus ICD.
 // SHOW_LOGS=1: echo the serial console; LINUX_GPU_TIMEOUT: ms (default 900000);
 // GPU_SCREENSHOT_AFTER: ms from a step's command to its screenshot, for every step
-// LINUX_GPU_MEMORY: MiB (default 1024; 1536 for the virgl and vkcube scenarios and on arm64)
+// LINUX_GPU_MEMORY: MiB (default 1024; 1536 on arm64 and in live 3D scenarios below)
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -31,10 +35,12 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { create_trace_renderer } from "./gpu_trace.mjs";
 import { create_remote_renderer } from "./gpu_remote_renderer.mjs";
 import { IMAGES, directory_of } from "../lib/alpine_image.mjs";
 import { PictureSink, save_png } from "../lib/picture_sink.mjs";
+import { drivers, read_cases, read_vulkaninfo, verify_vktest } from "./venus_baseline.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const arch = process.env.GPU_ARCH || "x86_64";
@@ -45,16 +51,54 @@ const directory = directory_of(arch);
 const adapter = process.env.GPU_ADAPTER || (arm ? "virtio_gpu" : "bochs_vga");
 assert.ok(!arm || adapter === "virtio_gpu", "the virt machine has virtio_gpu only");
 const scenario = process.env.GPU_SCENARIO || "drm";
+const venus_baseline = scenario === "venus" && !arm;
+const system_disk = process.env.GPU_SYSTEM_DISK;
+assert.ok(!system_disk || venus_baseline, "GPU_SYSTEM_DISK is supported by the x86_64 Venus scenario");
+const apk_repo = process.env.GPU_APK_REPO || directory + (system_disk ? "disk-repo" : "gpu-repo");
 const out = process.env.GPU_OUT || path.join(directory, "gpu-" + adapter + (process.env.GPU_LEVEL ? "-" + process.env.GPU_LEVEL : ""));
 fs.mkdirSync(out, { recursive: true });
 
+const baseline = venus_baseline ? {
+    status: "running", startedAt: new Date().toISOString(),
+    api: process.env.VKTEST_API || "1.1", injection: process.env.VKTEST_INJECT || "",
+    files: {}, drivers: {},
+} : null;
+
+function write_baseline()
+{
+    const file = path.join(out, "baseline.json"), temp = file + "." + process.pid;
+    fs.writeFileSync(temp, JSON.stringify(baseline, null, 2) + "\n");
+    fs.renameSync(temp, file);
+}
+
+if(baseline)
+{
+    // An interrupted run in a reused directory must not report the old pass.
+    write_baseline();
+    process.once("uncaughtExceptionMonitor", error => { baseline.error = error.message; });
+    process.once("exit", code => {
+        baseline.hostExitCode = code;
+        baseline.status = code !== 0 ? "failed" : baseline.webgpu ? "passed" : "diagnostic";
+        baseline.finishedAt = new Date().toISOString();
+        write_baseline();
+    });
+    assert.match(baseline.api, /^1\.[1-4]$/);
+    assert.match(baseline.injection, /^(?:fail|early-exit)?$/);
+}
+
 const iso = directory + IMAGES[arch + "-virt"].name;
 const repo = directory + "gpu-repo.tar";
-for(const file of [iso, directory + "boot/vmlinuz-virt", directory + "boot/initramfs-virt"])
+if(system_disk)
+{
+    assert.ok(fs.existsSync(system_disk), "GPU_SYSTEM_DISK does not exist: " + system_disk);
+    assert.ok(adapter === "virtio_gpu" && process.env.GPU_LEVEL === "venus" && process.env.GPU_RENDERER === "chrome",
+        "GPU_SYSTEM_DISK requires GPU_ADAPTER=virtio_gpu GPU_LEVEL=venus GPU_RENDERER=chrome");
+}
+else for(const file of [iso, directory + "boot/vmlinuz-virt", directory + "boot/initramfs-virt"])
 {
     assert.ok(fs.existsSync(file), file + " is missing: run tests/x64/linux_boot.mjs once (X64_LINUX_PREPARE_ONLY=1)");
 }
-assert.ok(fs.existsSync(repo), repo + " is missing: run tools/alpine_repo.mjs");
+assert.ok(system_disk || fs.existsSync(repo), repo + " is missing: run tools/alpine_repo.mjs");
 
 const DRIVER = { bochs_vga: "bochs", vmware_svga: "vmwgfx", virtio_gpu: "virtio_gpu" }[adapter];
 // the levels with 3D (vmware_svga's vgpu9 and up)
@@ -213,24 +257,22 @@ const SCENARIOS = {
     // device's Venus contexts (src/graphics_adapters/virtio_gpu/venus.js),
     // what vulkaninfo reports, next to lavapipe's
     venus: [
-        ["mkdir -p /mnt/repo && tar -xf /dev/sda -C /mnt/repo && echo STEP_REPO_OK", /STEP_REPO_OK/],
-        [APK + " mesa-vulkan-virtio mesa-vulkan-swrast vulkan-loader vulkan-tools >/tmp/apk.log 2>&1; echo STEP_APK_RC=$?; " +
-            "grep -i -A3 error /tmp/apk.log | head; ls /usr/share/vulkan/icd.d/", /STEP_APK_RC=0/],
+        ...(system_disk ? [] : [
+            ["mkdir -p /mnt/repo && tar -xf /dev/sda -C /mnt/repo && echo STEP_REPO_OK", /STEP_REPO_OK/],
+            [APK + " mesa-vulkan-virtio mesa-vulkan-swrast vulkan-loader vulkan-tools >/tmp/apk.log 2>&1; echo STEP_APK_RC=$?; " +
+                "grep -i -A3 error /tmp/apk.log | head; ls /usr/share/vulkan/icd.d/", /STEP_APK_RC=0/],
+        ]),
         [`modprobe ${DRIVER} && sleep 2 && ls /dev/dri && echo STEP_DRM_OK`, /STEP_DRM_OK/],
         ["dmesg | grep -i -E 'features:|capset|host memory window' | tail -6; echo STEP_DMESG_DONE", /\+context_init[\s\S]*STEP_DMESG_DONE/],
-        ["VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json vulkaninfo --summary > /tmp/lvp.txt 2>&1; echo rc=$?; " +
-            "grep -E 'apiVersion|deviceName|driverName' /tmp/lvp.txt || head -30 /tmp/lvp.txt; echo STEP_LAVAPIPE_DONE", /STEP_LAVAPIPE_DONE/],
-        ["VN_DEBUG=init VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json vulkaninfo --summary 2>&1 | tail -40; echo STEP_SUMMARY_DONE",
-            /Venus[\s\S]*STEP_SUMMARY_DONE/],
-        ["HOST stats", null],
-        ["VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json vulkaninfo > /tmp/vulkaninfo.txt 2>&1; echo STEP_VULKANINFO_RC=$?; " +
-            "wc -l < /tmp/vulkaninfo.txt; grep -i -E 'error|abort|fail' /tmp/vulkaninfo.txt | head -10", /STEP_VULKANINFO_RC=0/],
-        // tests/x64/vktest.c: lavapipe's results, then Venus's (a real GPU:
-        // GPU_RENDERER=chrome). On arm64, Alpine 3.24's lavapipe crashes in the
-        // tests whose meta operations compile shaders (blit, resolve, ...; on
-        // QEMU too): there it runs a test a process and Venus must pass them
-        // all (vktest checks each result itself, its expectations lavapipe's on x86_64)
+        // ARM lavapipe can crash in individual cases. Keep its process isolation.
         ...(arm ? [
+            ["VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json vulkaninfo --summary > /tmp/lvp.txt 2>&1; echo rc=$?; " +
+                "grep -E 'apiVersion|deviceName|driverName' /tmp/lvp.txt || head -30 /tmp/lvp.txt; echo STEP_LAVAPIPE_DONE", /STEP_LAVAPIPE_DONE/],
+            ["VN_DEBUG=init VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json vulkaninfo --summary 2>&1 | tail -40; echo STEP_SUMMARY_DONE",
+                /Venus[\s\S]*STEP_SUMMARY_DONE/],
+            ["HOST stats", null],
+            ["VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json vulkaninfo > /tmp/vulkaninfo.txt 2>&1; echo STEP_VULKANINFO_RC=$?; " +
+                "wc -l < /tmp/vulkaninfo.txt; grep -i -E 'error|abort|fail' /tmp/vulkaninfo.txt | head -10", /STEP_VULKANINFO_RC=0/],
             ["tar -xf /dev/sdb -C /tmp && for t in $(/tmp/vktest list); do VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json " +
                 "/tmp/vktest $t > /tmp/lvp-$t.log 2>&1; echo \"VKTEST-LVP $t rc=$? $(grep -E 'VKTEST '$t' (ok|FAIL)' /tmp/lvp-$t.log)\"; done; echo STEP_LVP_DONE",
                 /STEP_LVP_DONE/],
@@ -238,12 +280,8 @@ const SCENARIOS = {
                 " 2>&1 | grep -E 'VKTEST|rror|abort'; echo STEP_VKTEST_DONE",
                 /VKTEST done 0 failures[\s\S]*STEP_VKTEST_DONE/],
         ] : [
-            ["tar -xf /dev/sdb -C /tmp && for t in " + (process.env.VKTEST_ONLY || "\"\"") + "; do VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json /tmp/vktest $t" +
-                " 2>&1 | grep VKTEST; done; echo STEP_LVP_DONE",
-                /VKTEST done[\s\S]*STEP_LVP_DONE/],
-            ["VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json /tmp/vktest " + (process.env.VKTEST_ONLY || "") +
-                " 2>&1 | grep -E 'VKTEST|rror|abort'; echo STEP_VKTEST_DONE",
-                /STEP_VKTEST_DONE/],
+            ["tar -xf /dev/sdb -C /tmp && echo STEP_VKTEST_READY", /STEP_VKTEST_READY/],
+            ["HOST venus-baseline", null],
         ]),
         ["HOST stats", null],
     ],
@@ -445,17 +483,22 @@ function build_gltest()
 // against the Vulkan loader, with third_party/vulkan's headers
 function build_vktest()
 {
-    const dir = directory + "vktest/", sysroot = dir + "sysroot/";
+    const dir = path.join(out, "vktest-build") + "/", sysroot = dir + "sysroot/";
     const run = (program, args) => {
         const result = spawnSync(program, args, { encoding: "utf8" });
         assert.equal(result.status, 0, `${program}: ${result.stderr || result.error}`);
         return result.stdout.trim();
     };
     fs.mkdirSync(sysroot, { recursive: true });
-    const packages = directory + "gpu-repo/main/" + arch + "/";
-    for(const name of fs.readdirSync(packages).filter(f => /^(musl|vulkan-loader)-\d.*\.apk$/.test(f)))
+    const packages = ["main", "community"].flatMap(repo => {
+        const dir = path.join(apk_repo, repo, arch);
+        return fs.existsSync(dir) ? fs.readdirSync(dir).map(name => path.join(dir, name)) : [];
+    });
+    for(const name of ["musl", "vulkan-loader"])
     {
-        spawnSync("bsdtar", ["-xf", packages + name, "-C", sysroot]);
+        const apk = packages.find(file => new RegExp("^" + name + "-" + "[0-9].*\\.apk$").test(path.basename(file)));
+        assert.ok(apk, "missing " + name + " APK in " + apk_repo);
+        run("bsdtar", ["-xf", apk, "-C", sysroot]);
     }
     const host = run("rustc", ["-vV"]).match(/host: (.+)/)[1];
     const lld = process.env.LD_LLD || `${run("rustc", ["--print", "sysroot"])}/lib/rustlib/${host}/bin/rust-lld`;
@@ -472,8 +515,9 @@ function build_vktest()
         shaders.push(`static const uint32_t SPV_${name.replace(".", "_")}[] = { ${Array.from(words, w => "0x" + w.toString(16)).join(", ")} };`);
     }
     // vkcube's (glslang's: combined image samplers), out of the guest's vulkan-tools
-    const tools = fs.readdirSync(packages).find(f => /^vulkan-tools-\d.*\.apk$/.test(f));
-    spawnSync("bsdtar", ["-xf", packages + tools, "-C", dir, "usr/bin/vkcube"]);
+    const tools = packages.find(file => /^vulkan-tools-[0-9].*\.apk$/.test(path.basename(file)));
+    assert.ok(tools, "missing vulkan-tools APK in " + apk_repo);
+    run("bsdtar", ["-xf", tools, "-C", dir, "usr/bin/vkcube"]);
     const binary = fs.readFileSync(dir + "usr/bin/vkcube");
     for(let align = 0; align < 4; align++)
     {
@@ -507,13 +551,14 @@ function build_vktest()
 const LINKER_EMULATION = arm ? "aarch64linux" : "elf_x86_64";
 const gltest = steps.some(step => step[0].includes("$TESTS")) ? (scenario === "venus" ? build_vktest() : build_gltest()) : null;
 
-const remote = LEVEL_3D && process.env.GPU_RENDERER === "chrome" ? await create_remote_renderer() : null;
+const remote = LEVEL_3D && process.env.GPU_RENDERER === "chrome" ? await create_remote_renderer({ webgpu_info: venus_baseline }) : null;
 const trace = LEVEL_3D && !remote ?
     create_trace_renderer(path.join(out, "trace.bin"), { adapter, level: process.env.GPU_LEVEL, scenario }) : null;
 // VENUS_TRACE=1: the Venus commands the device runs, as decoded (venus.js's on_command)
 const venus_trace = name => +process.env.VENUS_TRACE > 1 || !/^vk(Cmd|SetReply|Get(PhysicalDevice|Device|Image|Buffer)\w*(Properties|Requirements))/.test(name);
-// (the root file system is half the RAM: the arm64 packages need more than 512 MiB of it)
-const memory_size = Number(process.env.LINUX_GPU_MEMORY || (arm || ["virgl", "vkcube"].includes(scenario) ? 1536 : 1024)) * 1048576;
+// The live guest needs room in its tmpfs root for the repository and Mesa's LLVM.
+const large_live_root = !system_disk && ["virgl", "venus", "vkcube"].includes(scenario);
+const memory_size = Number(process.env.LINUX_GPU_MEMORY || (arm || large_live_root ? 1536 : 1024)) * 1048576;
 const array_buffer = file => { const b = fs.readFileSync(file); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 const test_options = process.env.GPU_LEVEL ? { graphics_adapter_test: { level: process.env.GPU_LEVEL, renderer: remote ? remote.renderer : trace && trace.renderer } } : {};
 // (the virt machine: the ISO, the repository and the test programs on
@@ -532,9 +577,12 @@ const emulator = arm ? new V86({
     graphics_adapter: adapter,
     wasm_path: process.env.WASM_PATH,
     bios: { url: root + "bios/seabios.bin" }, vga_bios: { url: root + "bios/vgabios.bin" },
-    bzimage: { url: directory + "boot/vmlinuz-virt" }, initrd: { url: directory + "boot/initramfs-virt" },
-    cdrom: { url: iso }, hda: { url: repo }, ...(gltest ? { hdb: { url: gltest } } : {}),
-    cmdline: "console=ttyS0,115200 loglevel=4 nokaslr panic=-1 modules=loop,squashfs,sd-mod,usb-storage",
+    ...(system_disk ? { hda: { url: system_disk, async: true } } : {
+        bzimage: { url: directory + "boot/vmlinuz-virt" }, initrd: { url: directory + "boot/initramfs-virt" },
+        cdrom: { url: iso }, hda: { url: repo },
+        cmdline: "console=ttyS0,115200 loglevel=4 nokaslr panic=-1 modules=loop,squashfs,sd-mod,usb-storage",
+    }),
+    ...(gltest ? { hdb: { url: gltest } } : {}),
     // (the root file system is half the RAM: the virgl and vkcube scenarios' packages need more than 1 GiB's)
     memory_size, acpi: true, autostart: false,
     disable_jit: !!+process.env.LINUX_GPU_NO_JIT, experimental_smp_jit: !+process.env.LINUX_GPU_NO_JIT,
@@ -552,6 +600,7 @@ emulator.add_listener("serial0-output-byte", byte => {
     if(+process.env.SHOW_LOGS) process.stdout.write(c);
 });
 
+const root_prompt = /(?:^|\n)[^\n]*[a-z0-9.-]+:~# /i;
 const started = performance.now();
 const elapsed = () => ((performance.now() - started) / 1000).toFixed(0) + "s";
 const deadline = started + Number(process.env.LINUX_GPU_TIMEOUT || (arm ? 2700000 : 900000));
@@ -566,6 +615,69 @@ async function wait_for(pattern, from)
         await delay(20);
     }
     throw new Error("timed out waiting for " + pattern);
+}
+
+async function capture_venus_output(name, command)
+{
+    const file = "/tmp/venus-" + name;
+    const from = serial.length;
+    emulator.serial0_send(`(${command}) >${file} 2>&1; rc=$?; gzip -c ${file} >${file}.gz && { ` +
+        `echo VENUS_OUTPUT ${name} $rc; base64 ${file}.gz; echo VENUS_OUTPUT_END ${name}; }\n`);
+    const tail = await wait_for(root_prompt, from).catch(error => {
+        throw new Error("waiting for guest output " + name + ": " + error.message, { cause: error });
+    });
+    const marker = new RegExp(`\\nVENUS_OUTPUT ${name} (\\d+)\\n([A-Za-z0-9+/=\\n]+)\\nVENUS_OUTPUT_END ${name}\\n`);
+    const match = marker.exec(tail.replaceAll("\r", ""));
+    assert.ok(match, "missing or incomplete guest output for " + name);
+    const bytes = gunzipSync(Buffer.from(match[2], "base64"));
+    const filename = name + ".txt", status = Number(match[1]);
+    fs.writeFileSync(path.join(out, filename), bytes);
+    baseline.files[filename] = { guestExitCode: status, bytes: bytes.length };
+    return { status, log: bytes.toString("utf8") };
+}
+
+async function run_venus_baseline()
+{
+    const { api, injection } = baseline;
+    const selected = (process.env.VKTEST_ONLY || "").trim().split(/\s+/).filter(Boolean);
+    const metadata = await capture_venus_output("guest", "uname -a; cat /etc/alpine-release; apk info -v | sort; " +
+        "sha256sum /usr/share/vulkan/icd.d/virtio_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /tmp/vktest");
+    assert.equal(metadata.status, 0, "guest package inventory and ICD manifests");
+    const list = await capture_venus_output("vktest-cases", "/tmp/vktest list");
+    assert.equal(list.status, 0, "vktest list exit code");
+    const cases = baseline.cases = read_cases(list.log, selected);
+    const api_option = process.env.VKTEST_API ? " --api " + api : "";
+    const errors = [];
+    for(const [name, driver] of Object.entries(drivers))
+    {
+        const icd = `/usr/share/vulkan/icd.d/${driver.icd}_icd.x86_64.json`;
+        const env = `unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES VK_LOADER_DRIVERS_SELECT VK_LOADER_DRIVERS_DISABLE; export VK_DRIVER_FILES=${icd}; `;
+        const row = baseline.drivers[name] = { icd };
+        const summary = await capture_venus_output(name + "-vulkaninfo-summary", env + "vulkaninfo --summary");
+        row.summaryStatus = summary.status;
+        const full = await capture_venus_output(name + "-vulkaninfo", env + "vulkaninfo --show-formats");
+        row.vulkaninfoStatus = full.status;
+        const inject = name === "venus" && injection ? " --inject " + injection : "";
+        const test = await capture_venus_output(name + "-vktest", env + `/tmp/vktest${api_option}${inject} ${selected.join(" ")}`);
+        row.vktestStatus = test.status;
+        console.log(`[${elapsed()}] ${name} vktest rc=${test.status}\n${test.log.trimEnd()}`);
+        try
+        {
+            assert.equal(summary.status, 0, "vulkaninfo --summary exit code");
+            assert.equal(full.status, 0, "vulkaninfo --show-formats exit code");
+            row.identity = read_vulkaninfo(summary.log, driver);
+            assert.deepEqual(read_vulkaninfo(full.log, driver, true), row.identity);
+            verify_vktest(test.log, test.status, row.identity, cases, api);
+            row.passed = true;
+        }
+        catch(error)
+        {
+            row.passed = false;
+            row.error = error.message;
+            errors.push(name + ": " + error.message);
+        }
+    }
+    assert.equal(errors.length, 0, errors.join("\n"));
 }
 
 /** A step's third element: { screenshot, after } */
@@ -639,14 +751,15 @@ try
         };
     }
 
-    await wait_for(/localhost login:/, 0);
+    await wait_for(/[a-z0-9.-]+ login:/i, 0);
     emulator.serial0_send("root\n");
-    await wait_for(/localhost:~# /, 0);
+    await wait_for(root_prompt, 0);
     console.log(`[${elapsed()}] logged in`);
     {
         const from = serial.length;
         emulator.serial0_send(DISKS + "\n");
-        const tail = await wait_for(/\nSTEP_DISKS \/dev\/\w+ ?(\/dev\/\w+)?\r?\n[\s\S]*localhost:~# /, from);
+        const tail = await wait_for(root_prompt, from);
+        assert.match(tail, /\nSTEP_DISKS \/dev\/\w+ ?(\/dev\/\w+)?\r?\n/);
         console.log(`[${elapsed()}] disks: ${tail.match(/\nSTEP_DISKS ([^\r\n]*)/)[1]}`);
     }
 
@@ -658,7 +771,8 @@ try
             // the page's side: HOST set_display_size <width> <height> [display],
             // HOST snapshot (saved, then restored in place)
             const [verb, ...values] = command.slice(5).split(" ");
-            if(verb === "set_display_size") emulator.set_display_size(...values.map(Number));
+            if(verb === "venus-baseline") await run_venus_baseline();
+            else if(verb === "set_display_size") emulator.set_display_size(...values.map(Number));
             // HOST pointer <x> <y> (fractions of the screen), HOST click, HOST type <text>,
             // HOST touch [<x> <y> ...] (the touches now, fractions of the screen; none: all lifted)
             else if(verb === "pointer") emulator.bus.send("mouse-absolute", [Number(values[0]) * 1000, Number(values[1]) * 1000, 1000, 1000]);
@@ -722,15 +836,28 @@ try
             console.log(`[${elapsed()}] screenshot ${save_png(sink, out, options.screenshot)}`);
         }
         // the command is done when the prompt comes back after its output
-        const tail = await wait_for(/\n[^\n]*localhost:~# /, from + command.length);
+        const tail = await wait_for(root_prompt, from + command.length);
         console.log(`[${elapsed()}] $ ${command}\n` + tail.replace(/\r/g, "").split("\n").slice(1, -1).join("\n"));
         if(!expect.test(tail)) throw new Error("step failed: " + command);
     }
-    console.log("LINUX_GPU_DONE " + adapter + " " + scenario);
+    if(venus_baseline && remote)
+    {
+        const info = remote.webgpu?.adapter;
+        assert.ok(info?.backend && info.type && typeof info.isFallbackAdapter === "boolean" && remote.stats.vxBatches,
+            "no Venus work on an identified WebGPU device");
+        if(remote.webgpu.requestedSwiftShader)
+        {
+            assert.equal(info.isFallbackAdapter, true, "SwiftShader must be a fallback adapter");
+            assert.match(info.architecture, /^swiftshader$/i);
+        }
+        baseline.webgpu = { backend: info.backend, type: info.type, fallback: info.isFallbackAdapter,
+            vxBatches: remote.stats.vxBatches };
+    }
 }
 catch(error)
 {
     failed = true;
+    if(baseline) baseline.error = error.message;
     console.error("LINUX_GPU_FAIL " + adapter + ": " + error.message + "\n" + error.stack);
     emulator.v86 && emulator.v86.cpu.devices.display && emulator.v86.cpu.devices.display.request_frame(true);
     save_png(sink, out, "failure");
@@ -761,7 +888,13 @@ finally
     if(virgl_end) console.log("virgl: " + JSON.stringify({ counts: virgl_end.counts, warnings: virgl_end.warnings }));
     if(remote)
     {
-        remote.close();
+        if(venus_baseline)
+        {
+            const json = JSON.stringify({ ...remote.stats, webgpu: remote.webgpu }, null, 2) + "\n";
+            fs.writeFileSync(path.join(out, "renderer.json"), json);
+            baseline.files["renderer.json"] = { bytes: Buffer.byteLength(json) };
+        }
+        await remote.close();
         console.log("renderer: " + JSON.stringify(remote.stats));
     }
     if(trace)
@@ -771,4 +904,5 @@ finally
     }
     emulator.destroy();
 }
+if(!failed) console.log("LINUX_GPU_DONE " + adapter + " " + scenario);
 process.exit(failed ? 1 : 0);

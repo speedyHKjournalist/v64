@@ -6,6 +6,7 @@ limitations. They are historical evidence; they do not replace a fresh test run.
 - [D3D and graphics proxy acceptance](d3d/)
 - [GTA SA buffer-map ordering regression](d3d/gtasa-buffer-map-ordering-20261117.json)
 - [NV40 acceptance](nv40/)
+- [Venus P0 guest baseline](venus/p0-baseline.json) and [Vulkan capability inventory](venus/README.md)
 - [Site-specific acceptance and image deployments](../../../retro-gaming-site/tests/acceptance/)
 
 Fixed test inputs belong beside their tests, including the

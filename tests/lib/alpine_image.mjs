@@ -42,14 +42,15 @@ export const sha256 = bytes => create_hash("sha256").update(bytes).digest("hex")
 
 /**
  * The image `key` of IMAGES, downloaded and checked, with `files` (paths in
- * the ISO; by default its kernel and initramfs) unpacked next to it:
+ * the ISO; by default its kernel and initramfs) unpacked next to it. The
+ * caller can override the architecture's usual cache directory:
  * { directory, iso, kernel, initrd, image, source }
  */
-export async function prepare(key, files)
+export async function prepare(key, files, cache_directory)
 {
     const image = IMAGES[key];
     assert.ok(image, "no Alpine image " + key);
-    const directory = directory_of(image.arch);
+    const directory = cache_directory ? path.resolve(cache_directory) + path.sep : directory_of(image.arch);
     const iso = directory + image.name;
     const source = RELEASES + image.arch + "/" + image.name;
     fs.mkdirSync(directory, { recursive: true });

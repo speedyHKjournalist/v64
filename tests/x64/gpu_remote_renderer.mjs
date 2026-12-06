@@ -13,17 +13,18 @@
 //   5 lost: the reason (UTF-8)          6 ready (the renderer is up)
 //   8 log: a line of the renderer's     9 submit of a VX batch (Venus)
 //   10 caps: presentation/BC flags      11 hello: ask for renderer capabilities
+//   12 webgpu_info: actual executor adapter and device properties (JSON)
 
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash as create_hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12 };
 
 /** One binary WebSocket frame, server to client (not masked) */
 function frame(payload)
@@ -114,6 +115,11 @@ export async function create_remote_renderer(options = {})
     let socket = null, to_device = null, ready_resolve, ready_reject, closing = false;
     const ready = new Promise((resolve, reject) => { ready_resolve = resolve; ready_reject = reject; });
     const stats = { batches: 0, bytes: 0, writes: 0 };
+    let webgpu = null;
+    const executable = process.env.GL_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    const software = process.env.GL_SWIFTSHADER === "1";
+    const version = options.webgpu_info ? spawnSync(executable, ["--version"], { encoding: "utf8" }).stdout?.trim() : undefined;
+    if(options.webgpu_info) stats.vxBatches = 0;
 
     const server = http.createServer((req, res) => {
         if(new URL(req.url,"http://localhost").pathname==="/favicon.ico") {res.writeHead(204).end();return;}
@@ -135,6 +141,11 @@ export async function create_remote_renderer(options = {})
             const type = message[0];
             if(type === TYPES.ready) { ready_resolve(); return; }
             if(type === TYPES.log) { const line = message.subarray(1).toString(); if(options.on_log) options.on_log(line); else console.log("renderer: " + line); return; }
+            if(type === TYPES.webgpu_info && options.webgpu_info)
+            {
+                webgpu = { ...JSON.parse(message.subarray(1).toString()), version, requestedSwiftShader: software };
+                return;
+            }
             if(type === TYPES.lost) ready_reject(new Error(message.subarray(1).toString()));
             if(!to_device) return;
             if(type === TYPES.write)
@@ -160,12 +171,14 @@ export async function create_remote_renderer(options = {})
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const port = server.address().port;
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "v86-gpu-renderer-"));
-    const browser = spawn(process.env.GL_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", [
+    const browser = spawn(executable, [
         "--headless=new", "--enable-unsafe-webgpu", "--no-first-run", "--no-default-browser-check",
         "--disable-background-networking", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
         `--user-data-dir=${profile}`,
-        ...(process.env.GL_SWIFTSHADER === "1" ? ["--use-webgpu-adapter=swiftshader", "--use-gpu-in-tests"] : []),
-        `http://127.0.0.1:${port}/tests/glbridge/${options.page || "svga_remote_renderer.html"}?ws=ws://127.0.0.1:${port}/renderer`,
+        ...(software ? ["--use-webgpu-adapter=swiftshader", "--use-gpu-in-tests"] : []),
+        ...(options.webgpu_info ? ["--enable-webgpu-developer-features"] : []),
+        `http://127.0.0.1:${port}/tests/glbridge/${options.page || "svga_remote_renderer.html"}?ws=ws://127.0.0.1:${port}/renderer` +
+            (options.webgpu_info ? "&webgpu_info=1" : ""),
     ], { stdio: ["ignore", "ignore", "pipe"] });
     // A harness stopped by a signal skips close(); Chrome would outlive it
     const kill_browser = () => browser.kill("SIGKILL");
@@ -242,6 +255,7 @@ export async function create_remote_renderer(options = {})
                 head[0] = message["stream"] === "gx" ? TYPES.submit_gx : message["stream"] === "vx" ? TYPES.submit_vx : TYPES.submit;
                 head.writeUInt32LE(message["seq"], 1);
                 stats.batches++;
+                if(options.webgpu_info && message["stream"] === "vx") stats.vxBatches++;
                 stats.bytes += bytes.length;
                 socket.write(frame(Buffer.concat([head, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)])));
             }
@@ -256,6 +270,7 @@ export async function create_remote_renderer(options = {})
     return {
         renderer,
         stats,
+        get webgpu() { return webgpu; },
         close: () => {
             closing = true;
             socket && socket.destroy();
