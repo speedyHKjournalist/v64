@@ -1,4 +1,6 @@
 import "../../../src/browser/glbridge/vx/vx_executor.js";
+import { runDeviceScopePrototype } from "./device-scope.mjs";
+import { runSerialCompute } from "./serial-compute.mjs";
 
 const capability = {
     Shader: 1, Int16: 22, Int8: 39, GroupNonUniform: 61, GroupNonUniformBallot: 64, GroupNonUniformClustered: 67,
@@ -517,4 +519,6 @@ export const cases = {
     "shaders.buffer-device-address": bufferDeviceAddress,
     "shaders.buffer-device-address-table-prototype": addressTablePrototype,
     "shaders.vulkan-memory-model": vulkanMemoryModel,
+    "shaders.vulkan-device-scope-serial": runSerialCompute,
+    "shaders.vulkan-device-scope-phased-prototype": context => runDeviceScopePrototype(context, storage),
 };

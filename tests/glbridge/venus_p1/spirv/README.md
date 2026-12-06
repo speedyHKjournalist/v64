@@ -50,3 +50,55 @@ within one workgroup. The readback measures observed schedules while the
 identical translation establishes the loss of the ordering guarantee.
 [Vulkan memory model](https://docs.vulkan.org/spec/latest/appendices/memorymodel.html) ·
 [WGSL memory model](https://www.w3.org/TR/WGSL/#memory-model)
+
+## Phased Device-scope prototype
+
+```sh
+node tests/glbridge/gl_multipass_browser_runner.js 'venus_p1_browser_test.html?case=shaders.vulkan-device-scope-phased-prototype&adapter=metal'
+GL_SWIFTSHADER=1 node tests/glbridge/gl_multipass_browser_runner.js 'venus_p1_browser_test.html?case=shaders.vulkan-device-scope-phased-prototype&adapter=swiftshader'
+```
+
+This hand-written WGSL probe models the message-passing and write-after-read
+operations of the [four selected CTS cases](../../../x64/vulkan-cts/p1-memory-model.txt).
+Two waves each dispatch the pre-release payload access, guard publication, guard
+observation, and post-acquire continuation in separate ordered compute passes.
+The MP run takes an additional initial pass for all pre-release partner reads.
+Both the atomic exchange pair and the fence form's relaxed store/load pair depend
+on WebGPU pass ordering. Each run has one compute submission and reads back only
+after all the passes. Loads resolve partner payload and guard aliases through a
+permuted routing table. Values saved in storage carry across the pass boundaries.
+[WebGPU resource usages](https://www.w3.org/TR/webgpu/#resource-usages) ·
+[WGSL memory semantics](https://www.w3.org/TR/WGSL/#memory-semantics)
+
+Chrome 158 on Apple Metal 3 and SwiftShader dispatched eight workgroups of 32
+invocations per pass. Readback verified different `workgroup_id`
+values for matched payload and guard accesses across passes. Each of the four
+ordered modes observed 192 guards set to 1, 64 guards still at 0, and zero forbidden
+payload values. Each RMW mode also saw 64 release exchanges return the value 2
+from an earlier acquire exchange. The MP variants repeated with nonzero initial
+payloads to verify propagation of the high bit carried by the initial read.
+Moving the pre-release payload access after the post-acquire pass gave 128
+forbidden values per mode while the guard results stayed the same.
+
+The probe selects a fixed, finite schedule for this compute shape. A runtime
+lowering would need to retain Vulkan scope, availability, visibility and memory
+access semantics before translation, find safe dispatch boundaries for the
+shader's actual control flow and aliases, and preserve invocation state and
+built-ins across those boundaries. This probe uses only storage buffers and
+schedules workgroups across separate WebGPU dispatches. Single-dispatch
+synchronization, shader translation, and guest CTS each need separate evidence.
+
+### Venus serial compute regression
+
+```sh
+node tests/glbridge/gl_multipass_browser_runner.js 'venus_p1_browser_test.html?case=shaders.vulkan-device-scope-serial&adapter=metal'
+GL_SWIFTSHADER=1 node tests/glbridge/gl_multipass_browser_runner.js 'venus_p1_browser_test.html?case=shaders.vulkan-device-scope-serial&adapter=swiftshader'
+node tests/devices/virtio_gpu_venus.js
+```
+
+The browser test sends the binary fixture through the Venus compute pipeline
+handlers and VX. It verifies specialization, virtual invocation builtins,
+device-scope release and acquire fences, and the payload, guard and observed
+values across virtual workgroups. Workgroup-scope fences and a structured loop
+are rejected before pipeline submission. The Venus ring test covers both the
+Vulkan error reply and the fatal ring status for an asynchronous rejection.

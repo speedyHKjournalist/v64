@@ -29,6 +29,8 @@ const EXTERNAL_EXPORTABLE = 1, EXTERNAL_IMPORTABLE = 2;
  */
 export function VulkanModel(options)
 {
+    // The x64 CTS harness enables the serial compute experiment on its own device.
+    this.experimental_serial_compute = false;
     this.host_visible_size = options.host_visible_size || 0;
     this.gpu = options.gpu || null;
     this.stats = { unimplemented: {}, submissions: 0, batches: 0, readbacks: 0 };
@@ -630,6 +632,11 @@ VulkanModel.prototype.timer = function(now)
 // ---------------------------------------------------------------------------
 // The handlers
 
+const memory_model_extension = "VK_KHR_vulkan_memory_model";
+function memory_model_struct(s)
+{
+    return s.sType === INFO.STYPE.VULKAN_MEMORY_MODEL_FEATURES || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES;
+}
 /** @type {!Object<string, function(!VulkanModel, !Object, !Object): ?function(function())>} */
 const HANDLERS = {
     // The device and its queues
@@ -637,19 +644,35 @@ const HANDLERS = {
     "vkCreateDevice": function(vk, ctx, a)
     {
         const info = a.pCreateInfo;
-        for(const name of info.ppEnabledExtensionNames || [])
+        const extensions = info.ppEnabledExtensionNames || [];
+        for(const name of extensions)
         {
+            if(name === memory_model_extension && vk.experimental_serial_compute) continue;
             if(!INFO.DEVICE_EXTENSIONS[name]) { a.ret = VK_ERROR_EXTENSION_NOT_PRESENT; return null; }
         }
         // the features asked for: VkPhysicalDeviceFeatures (or its Features2), the others false
         const supported = INFO.features();
         let asked = info.pEnabledFeatures;
-        for(let s = info.pNext; s; s = s.pNext) if(s.sType === INFO.STYPE.PHYSICAL_DEVICE_FEATURES_2) asked = s.features;
+        let serial_compute = false;
+        for(let s = info.pNext; s; s = s.pNext)
+        {
+            if(s.sType === INFO.STYPE.PHYSICAL_DEVICE_FEATURES_2) asked = s.features;
+            if(!memory_model_struct(s)) continue;
+            if(s.vulkanMemoryModelAvailabilityVisibilityChains || s.vulkanMemoryModelDeviceScope && !s.vulkanMemoryModel ||
+                s.vulkanMemoryModel && !(vk.experimental_serial_compute && extensions.includes(memory_model_extension)))
+            {
+                a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+                return null;
+            }
+            serial_compute = !!s.vulkanMemoryModel;
+        }
         for(const name in asked || {})
         {
             if(asked[name] && !supported[name]) { a.ret = VK_ERROR_FEATURE_NOT_PRESENT; return null; }
         }
-        ctx.objects.set(a.pDevice, { type: "device" });
+        const device = { type: "device" };
+        if(serial_compute) device.experimental_serial_compute = true;
+        ctx.objects.set(a.pDevice, device);
         a.ret = VK_SUCCESS;
         return null;
     },
@@ -755,14 +778,23 @@ const HANDLERS = {
     "vkGetPhysicalDeviceFeatures2": function(vk, ctx, a)
     {
         INFO.features2(a.pFeatures);
+        for(let s = a.pFeatures.pNext; s; s = s.pNext)
+        {
+            if(memory_model_struct(s)) Object.assign(s, {
+                vulkanMemoryModel: +vk.experimental_serial_compute,
+                vulkanMemoryModelDeviceScope: +vk.experimental_serial_compute,
+                vulkanMemoryModelAvailabilityVisibilityChains: 0,
+            });
+        }
     },
     "vkEnumerateDeviceExtensionProperties": function(vk, ctx, a)
     {
         if(a.pLayerName) { a.ret = VK_ERROR_LAYER_NOT_PRESENT; return; }
         const names = Object.keys(INFO.DEVICE_EXTENSIONS);
+        if(vk.experimental_serial_compute) names.push(memory_model_extension);
         out_array(a, "pPropertyCount", "pProperties", names, (out, name) => {
             out.extensionName = name;
-            out.specVersion = INFO.DEVICE_EXTENSIONS[name];
+            out.specVersion = name === memory_model_extension ? 3 : INFO.DEVICE_EXTENSIONS[name];
         });
     },
     "vkEnumerateDeviceLayerProperties": function(vk, ctx, a)

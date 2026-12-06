@@ -11,6 +11,7 @@
 // the device's protocol, from Mesa's) encodes requests and decodes replies.
 
 import assert from "assert/strict";
+import { readFileSync } from "node:fs";
 import url from "node:url";
 
 const __dirname = url.fileURLToPath(new URL(".", import.meta.url));
@@ -324,9 +325,13 @@ reply = call("vkGetPhysicalDeviceImageFormatProperties2", { physicalDevice: PHYS
 assert.equal(reply.ret, -11, "R32G32B32_SFLOAT images: VK_ERROR_FORMAT_NOT_SUPPORTED");
 
 reply = call("vkEnumerateDeviceExtensionProperties", { physicalDevice: PHYSICAL_DEVICE, pLayerName: null, pPropertyCount: 0, pProperties: null });
+assert.equal(reply.ret, 0, "device extension count");
 const count = reply.pPropertyCount;
 reply = call("vkEnumerateDeviceExtensionProperties", { physicalDevice: PHYSICAL_DEVICE, pLayerName: null, pPropertyCount: count,
     pProperties: new Array(count).fill(0).map(() => ({})) });
+assert.deepEqual([reply.ret, reply.pPropertyCount, reply.pProperties.length], [0, count, count], "device extension list");
+const MEMORY_MODEL_EXT = "VK_KHR_vulkan_memory_model";
+assert.ok(!reply.pProperties.some(p => p.extensionName === MEMORY_MODEL_EXT), "device extension list with default settings");
 assert.ok(reply.pProperties.some(p => p.extensionName === "VK_KHR_driver_properties"));
 // transform feedback (VX captures in a compute pass), and more uniform buffers a stage than WebGPU's 12 (VX makes the rest storage)
 assert.ok(reply.pProperties.some(p => p.extensionName === "VK_EXT_transform_feedback"), "VK_EXT_transform_feedback");
@@ -338,6 +343,94 @@ assert.deepEqual([xfb_properties.maxTransformFeedbackStreams, xfb_properties.max
     "VkPhysicalDeviceTransformFeedbackPropertiesEXT");
 assert.equal(reply.pProperties.properties.limits.maxPerStageDescriptorUniformBuffers, 14, "14 uniform buffers a stage");
 console.log("PASS: the instance and physical device queries");
+
+// The serial compute experiment is off by default and negotiated per logical device.
+{
+    const MEMORY_MODEL_FEATURES = 1000211000, VULKAN_1_2_FEATURES = 51;
+    const REJECTED_DEVICE = 0x2100, SERIAL_DEVICE = 0x2101, PLAIN_DEVICE = 0x2102, EXT_ONLY_DEVICE = 0x2103;
+    const VK_INCOMPLETE = 5, VK_ERROR_EXTENSION_NOT_PRESENT = -7, VK_ERROR_FEATURE_NOT_PRESENT = -8;
+    const memory_model_features = (invoke, sType) => {
+        const { pFeatures } = invoke("vkGetPhysicalDeviceFeatures2", { physicalDevice: PHYSICAL_DEVICE,
+            pFeatures: { sType: 1000059000, pNext: { sType } } });
+        const features = pFeatures.pNext;
+        assert.equal(features.sType, sType);
+        return [features.vulkanMemoryModel, features.vulkanMemoryModelDeviceScope,
+            features.vulkanMemoryModelAvailabilityVisibilityChains];
+    };
+    const extensions = (invoke, capacity) => invoke("vkEnumerateDeviceExtensionProperties", {
+        physicalDevice: PHYSICAL_DEVICE, pLayerName: null, pPropertyCount: capacity ?? 0,
+        pProperties: capacity === undefined ? null : Array.from({ length: capacity }, () => ({})),
+    });
+    const create_device = (invoke, pDevice, ppEnabledExtensionNames = [], pNext = null) => invoke("vkCreateDevice", {
+        physicalDevice: PHYSICAL_DEVICE, pDevice, pCreateInfo: { sType: 3, pNext,
+            queueCreateInfoCount: 1, pQueueCreateInfos: [{ sType: 2, queueFamilyIndex: 0, queueCount: 1, pQueuePriorities: [1] }],
+            enabledExtensionCount: ppEnabledExtensionNames.length, ppEnabledExtensionNames },
+    }).ret;
+    const model = gpu.venus.vk, ctx = gpu.venus.contexts.get(CTX);
+    const extension = [MEMORY_MODEL_EXT];
+    const requested = { sType: MEMORY_MODEL_FEATURES, vulkanMemoryModel: 1, vulkanMemoryModelDeviceScope: 1 };
+    for(const type of [MEMORY_MODEL_FEATURES, VULKAN_1_2_FEATURES])
+    {
+        assert.deepEqual(memory_model_features(call, type), [0, 0, 0], "default memory model feature query");
+    }
+    assert.equal(create_device(call, REJECTED_DEVICE, extension, requested), VK_ERROR_EXTENSION_NOT_PRESENT);
+    assert.equal(create_device(call, REJECTED_DEVICE, [], requested), VK_ERROR_FEATURE_NOT_PRESENT);
+    assert.ok(!ctx.objects.has(REJECTED_DEVICE));
+    assert.equal(create_device(call, PLAIN_DEVICE), 0);
+
+    const other_reply = new Uint8Array(0x1000);
+    const other = new gpu.venus.constructor({ hostmem_bytes: () => other_reply }, new model.constructor({}));
+    other.create_context(CTX);
+    const other_ctx = other.contexts.get(CTX);
+    const other_blob = other.create_blob(REPLY_RES, CTX, MAPPABLE, 0, other_reply.length);
+    other_blob.map_offset = 0;
+    const call_other = (name, args) => {
+        other_ctx.reply = { blob: other_blob, offset: 0, size: other_reply.length, position: 0 };
+        const request = new VenusReader(encode([name, { cmd_flags: 1, ...args }]));
+        assert.equal(other.command(other_ctx, request), null);
+        return GUEST[name][1](new VenusReader(other_reply));
+    };
+    assert.equal(call_other("vkCreateInstance", { pCreateInfo: { sType: 1 }, pInstance: INSTANCE }).ret, 0);
+    assert.equal(call_other("vkEnumeratePhysicalDevices", { instance: INSTANCE, pPhysicalDeviceCount: 1,
+        pPhysicalDevices: [PHYSICAL_DEVICE] }).ret, 0);
+
+    model.experimental_serial_compute = true;
+    const first = extensions(call);
+    assert.deepEqual([first.ret, first.pPropertyCount, first.pProperties], [0, count + 1, null]);
+    const short = extensions(call, count);
+    assert.deepEqual([short.ret, short.pPropertyCount, short.pProperties.length], [VK_INCOMPLETE, count, count]);
+    const full = extensions(call, first.pPropertyCount);
+    assert.deepEqual([full.ret, full.pPropertyCount, full.pProperties.length], [0, count + 1, count + 1]);
+    assert.deepEqual(full.pProperties.filter(p => p.extensionName === MEMORY_MODEL_EXT),
+        [{ extensionName: MEMORY_MODEL_EXT, specVersion: 3 }]);
+    for(const type of [MEMORY_MODEL_FEATURES, VULKAN_1_2_FEATURES])
+    {
+        assert.deepEqual(memory_model_features(call, type), [1, 1, 0], "opted-in memory model feature query");
+    }
+    assert.equal(create_device(call, REJECTED_DEVICE, extension, { ...requested, vulkanMemoryModelAvailabilityVisibilityChains: 1 }),
+        VK_ERROR_FEATURE_NOT_PRESENT, "availability and visibility chains");
+    assert.equal(create_device(call, REJECTED_DEVICE, extension, { ...requested, vulkanMemoryModel: 0 }),
+        VK_ERROR_FEATURE_NOT_PRESENT, "Device scope depends on vulkanMemoryModel");
+    assert.equal(create_device(call, REJECTED_DEVICE, [], requested), VK_ERROR_FEATURE_NOT_PRESENT, "memory model requires its extension");
+    assert.ok(!ctx.objects.has(REJECTED_DEVICE));
+    assert.equal(create_device(call, SERIAL_DEVICE, extension, requested), 0);
+    assert.equal(ctx.objects.get(SERIAL_DEVICE).experimental_serial_compute, true);
+    assert.equal(create_device(call, EXT_ONLY_DEVICE, extension), 0);
+    assert.ok(!ctx.objects.get(EXT_ONLY_DEVICE).experimental_serial_compute, "extension enabled without the feature");
+    assert.ok(!ctx.objects.get(PLAIN_DEVICE).experimental_serial_compute, "existing logical device");
+
+    const isolated = extensions(call_other, count + 1);
+    assert.deepEqual([isolated.ret, isolated.pPropertyCount], [0, count], "second Venus instance's extension count");
+    assert.ok(!isolated.pProperties.some(p => p.extensionName === MEMORY_MODEL_EXT));
+    assert.deepEqual(memory_model_features(call_other, MEMORY_MODEL_FEATURES), [0, 0, 0]);
+    assert.equal(create_device(call_other, REJECTED_DEVICE, extension, requested), VK_ERROR_EXTENSION_NOT_PRESENT);
+    assert.ok(!other_ctx.objects.has(REJECTED_DEVICE));
+
+    model.experimental_serial_compute = false;
+    ring_write(encode(...[SERIAL_DEVICE, PLAIN_DEVICE, EXT_ONLY_DEVICE].map(device => ["vkDestroyDevice", { device }])));
+    other.destroy_context(CTX);
+}
+console.log("PASS: per-device opt-in for VK_KHR_vulkan_memory_model");
 
 // A command the model does not do yet: an error, the ring goes on
 reply = call("vkGetPhysicalDeviceCalibrateableTimeDomainsKHR", { physicalDevice: PHYSICAL_DEVICE, pTimeDomainCount: 0, pTimeDomains: null });
@@ -710,6 +803,51 @@ console.log("PASS: a snapshot while requests wait, restored over a machine whose
     assert.deepEqual(ops, [VX.BEGIN_QUERY, VX.XFB_BIND, VX.XFB_BEGIN, VX.XFB_END, VX.END_QUERY], "the XFB ops in order: " + ops);
 }
 console.log("PASS: transform feedback's commands and queries");
+
+// The serial experiment rejects unsupported Vulkan-memory-model shaders at
+// pipeline admission. Mesa's asynchronous create has no VkResult stream to report
+// rejection on, so the Vulkan ring reports it as fatal.
+{
+    const device = 0x3090, ordinary_pipeline = 0x3091, rejected_pipeline = 0x3092, compatible_pipeline = 0x3097;
+    const model = gpu.venus.vk;
+    model.experimental_serial_compute = true;
+    assert.equal(call("vkCreateDevice", { physicalDevice: PHYSICAL_DEVICE, pDevice: device, pCreateInfo: {
+        sType: 3, queueCreateInfoCount: 1, pQueueCreateInfos: [{ sType: 2, queueFamilyIndex: 0, queueCount: 1, pQueuePriorities: [1] }],
+        enabledExtensionCount: 1, ppEnabledExtensionNames: ["VK_KHR_vulkan_memory_model"],
+        pNext: { sType: 1000211000, vulkanMemoryModel: 1, vulkanMemoryModelDeviceScope: 1 },
+    } }).ret, 0);
+    const shader = name => new Uint32Array(new Uint8Array(readFileSync(new URL("../glbridge/venus_p1/spirv/" + name + ".spv", import.meta.url))).buffer);
+    const control = shader("control");
+    const pipeline = (device, pipeline, module, layout, pCode) => {
+        assert.equal(call("vkCreateShaderModule", { device, pShaderModule: module,
+            pCreateInfo: { sType: 16, pCode, codeSize: pCode.byteLength } }).ret, 0);
+        assert.equal(call("vkCreatePipelineLayout", { device, pPipelineLayout: layout, pCreateInfo: { sType: 30 } }).ret, 0);
+        return { device, createInfoCount: 1, pPipelines: [pipeline], pCreateInfos: [{ sType: 29, layout,
+            stage: { sType: 18, module, pName: "main", stage: 32 } }] };
+    };
+    const ordinary = pipeline(DEVICE, ordinary_pipeline, 0x3093, 0x3094, control);
+    const compatible = pipeline(device, compatible_pipeline, 0x3098, 0x3099, control);
+    const unsupported = pipeline(device, rejected_pipeline, 0x3095, 0x3096, shader("vulkan-memory-model"));
+    const objects = gpu.venus.contexts.get(CTX).objects;
+    ring_write(encode(["vkCreateComputePipelines", ordinary], ["vkCreateComputePipelines", compatible]));
+    assert.equal(read32(ring_base + HEAD), tail, "ordinary no-reply pipeline creation succeeds");
+    assert.ok(objects.has(ordinary_pipeline));
+    assert.ok(objects.has(compatible_pipeline), "an experimental device still accepts ordinary GLSL450 compute shaders");
+    const missing = { ...unsupported, pCreateInfos: [ { ...unsupported.pCreateInfos[0],
+        stage: { ...unsupported.pCreateInfos[0].stage, module: 0 } } ] };
+    assert.equal(call("vkCreateComputePipelines", missing).ret, -8, "a missing shader cannot enter the ordinary path");
+    reply = call("vkCreateComputePipelines", unsupported);
+    assert.deepEqual([reply.ret, ...reply.pPipelines], [-8, 0], "synchronous experimental rejection");
+    assert.equal(read32(ring_base + STATUS) & 2, 0, "the synchronous rejection leaves the ring available");
+    assert.ok(!objects.has(rejected_pipeline));
+    ring_write(encode(["vkCreateComputePipelines", unsupported]));
+    assert.equal(read32(ring_base + STATUS) & 2, 2, "the asynchronous experimental rejection is fatal");
+    assert.equal(gpu.venus.stats.failures.vkCreateComputePipelines, -8);
+    assert.match(gpu.venus.stats.last_error, /vkCreateComputePipelines:.*unsupported storage member layout/);
+    assert.ok(!objects.has(rejected_pipeline));
+    model.experimental_serial_compute = false;
+}
+console.log("PASS: experimental serial compute pipeline rejection through the Venus ring");
 
 // Destroying the context
 assert.equal(command(0x0201), OK, "CTX_DESTROY");

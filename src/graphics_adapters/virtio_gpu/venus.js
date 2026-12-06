@@ -478,7 +478,17 @@ Venus.prototype.command = function(ctx, r)
     if(this.on_command) this.on_command(name, args);
     const transport = TRANSPORT[name];
     const wait = transport ? transport(this, ctx, args) : this.vk.handle(ctx, name, args);
-    if(!(flags & COMMAND_GENERATE_REPLY)) return wait;
+    if(!(flags & COMMAND_GENERATE_REPLY))
+    {
+        // Mesa can create pipelines asynchronously. The experimental path
+        // must surface rejection even when the driver requested no VkResult.
+        if(args.experimental_serial_compute_error)
+        {
+            this.note_result(name, args);
+            throw new Error(args.experimental_serial_compute_error);
+        }
+        return wait;
+    }
     if(!entry[2]) throw new Error(name + " has no reply");
     if(!wait)
     {

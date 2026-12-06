@@ -51,7 +51,15 @@ P1 的决策点是确定首发支持的浏览器和后端组合。如果强制�
 | 图形 | 单采样颜色附件拆 pass 后按顺序读取和重映射、Bresenham 线、大点扩展、4 种 texel buffer 格式均通过像素或字节对照。4× 逐样本着色可原生回读。SwiftShader 的原生线在两个逆向样例出现端点差异。 |
 | 主机拷贝与队列 | 两端的 WebGPU staging 均能按不同的行距、层距双向拷贝。Venus 协议用例实际创建并绑定图像，布局转换和两个 MESA 拷贝命令均返回 `VK_ERROR_FEATURE_NOT_PRESENT`，设备只有一个队列。 |
 
-从修正路径的 Alpine 系统盘分别在两端启动，Venus 1.1.0 和 lavapipe 1.4.354 各通过 27 项。Venus 缺少 `VK_KHR_vulkan_memory_model`，客体不能启用这组定向 CTS 所需的设备作用域特性。已固定 4 个消息传递与读写排序用例，执行状态为未运行；待实现后须在 Venus 上取得 QPA。原型地址表的序列化也仍需通过 v86 客体快照验收。[定向 CTS 清单](../../tests/x64/vulkan-cts/p1-memory-model.txt)
+从修正路径的 Alpine 系统盘分别在两端启动，Venus 1.1.0 和 lavapipe 1.4.354 各通过 27 项。Venus 缺少 `VK_KHR_vulkan_memory_model`，客体不能启用这组定向 CTS 所需的设备作用域特性。当时已固定 4 个消息传递与读写排序用例，初始 P1 未运行这些 CTS。原型地址表的序列化也仍需通过 v86 客体快照验收。[定向 CTS 清单](../../tests/x64/vulkan-cts/p1-memory-model.txt)
+
+#### 设备作用域 acquire/release 最小原型
+
+分阶段 WebGPU 原型将发布前的访问、写入 guard、观察 guard、观察后的访问放入同一提交内的有序 compute pass。每个 pass 运行 8 个工作组，每组 32 个调用，伙伴通过运行时索引访问普通 `u32` payload。在 Metal 和 SwiftShader 上，消息传递与先读后写各测了原子 RMW 和 fence 两种形式。每种形式的 256 个调用均满足预期。故意把发布前的 payload 操作移到观察之后，每种形式都检出 128 个顺序错误。[独立探针与测试说明](../../tests/glbridge/venus_p1/spirv/README.md)
+
+Venus 实验路径接收客体提交的 SPIR-V，针对有界、无循环、仅用存储缓冲的计算着色器，按顺序运行虚拟调用并重建调用 ID。物理 GPU 只执行一个调用，调用体之间用 `storageBarrier()` 分隔。它提供了该子集的一种合法执行顺序。并行吞吐量、任意着色器、跨阶段同步和面向应用的设备作用域支持仍需独立验证。只有定向 CTS 运行器显式启用这个模式，默认设备仍报告 Vulkan 1.1.0。[版本固定与复现命令](../../tests/acceptance/venus/README.md#device-scope-compute-experiment) · [验收记录](../../tests/acceptance/venus/p1-device-scope.json)
+
+以 Alpine x86_64 的 Mesa Venus 运行 Khronos `vulkan-cts-1.4.7.1` 原始用例，Metal 和 SwiftShader 各 4/4 Pass。每端的 VX 渲染器均执行了 800 次串行分派（4 个用例，每例提交 4 次，每次 50 个分派）。同一客体和 CTS 二进制在默认 Metal 配置下得到 4 个 `NotSupported`，实验分派为 0。验收同时核对设备身份、客体退出码、完整 QPA 和实际执行次数。[客体测试记录](../../tests/acceptance/venus/p1-device-scope.json)
 
 ### P2　补齐 1.2、1.3 语义，贯通 DXVK 的首条渲染路径
 

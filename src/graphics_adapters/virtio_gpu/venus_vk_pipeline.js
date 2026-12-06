@@ -5,7 +5,8 @@
 // sets stay here and are sent, resolved, when a submission binds them.
 
 import { VX } from "../renderer_protocol.js";
-import { VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY, REMAINING, out_array } from "./venus_device_info.js";
+import { VK_SUCCESS, VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_OUT_OF_HOST_MEMORY, REMAINING, out_array } from "./venus_device_info.js";
+import { GLSL_MEMORY_MODEL, VULKAN_MEMORY_MODEL, prepare_serial_compute, spirv_memory_model } from "./venus_serial_compute.js";
 
 const STYPE_RENDER_PASS_MULTIVIEW = 1000053000;
 const STYPE_PIPELINE_RENDERING_CREATE_INFO = 1000044002;
@@ -142,6 +143,11 @@ export const PIPELINE_HANDLERS = {
         const module = { type: "shader_module", rid: vk.new_rid() };
         const code = info.pCode;
         const bytes = new Uint8Array(code.buffer, code.byteOffset, Math.min(info.codeSize, code.byteLength));
+        if(ctx.objects.get(a.device)?.experimental_serial_compute)
+        {
+            module.serial_memory_model = spirv_memory_model(bytes);
+            if(module.serial_memory_model === VULKAN_MEMORY_MODEL) module.serial_spirv = bytes.slice();
+        }
         vk.vx.command(VX.SHADER_CREATE, [module.rid, bytes.length], bytes);
         ctx.objects.set(a.pShaderModule, module);
         a.ret = VK_SUCCESS;
@@ -308,6 +314,13 @@ export const PIPELINE_HANDLERS = {
 
     "vkCreateGraphicsPipelines": function(vk, ctx, a)
     {
+        if((a.pCreateInfos || []).some(info => (info.pStages || []).some(s => ctx.objects.get(s.module)?.serial_spirv)))
+        {
+            a.pPipelines?.fill(0);
+            a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+            a.experimental_serial_compute_error = "experimental Vulkan memory model requires a compute pipeline";
+            return null;
+        }
         (a.pCreateInfos || []).forEach((info, i) => {
             const id = a.pPipelines[i];
             const pipeline = { type: "pipeline", rid: vk.new_rid(), bind_point: 0, layout: info.layout };
@@ -319,13 +332,38 @@ export const PIPELINE_HANDLERS = {
     },
     "vkCreateComputePipelines": function(vk, ctx, a)
     {
-        (a.pCreateInfos || []).forEach((info, i) => {
+        const infos = a.pCreateInfos || [];
+        let serial;
+        try
+        {
+            const experimental = ctx.objects.get(a.device)?.experimental_serial_compute === true;
+            serial = experimental ? infos.map(info => {
+                const s = info.stage;
+                const shader = ctx.objects.get(s.module);
+                if(shader?.type === "shader_module" && shader.serial_memory_model === GLSL_MEMORY_MODEL) return null;
+                if(shader?.type !== "shader_module" || !shader.serial_spirv)
+                    throw new Error("experimental serial compute requires a separately created shader module with a known memory model");
+                const layout = ctx.objects.get(info.layout);
+                if(s.stage !== 32 || !layout) throw new Error("unsupported serial compute pipeline layout or stage");
+                return prepare_serial_compute(shader.serial_spirv, s.pName, specialization(s.pSpecializationInfo), layout.sets.length);
+            }) : [];
+        }
+        catch(error)
+        {
+            a.experimental_serial_compute_error = String(error);
+            if(vk.debug) vk.debug(a.experimental_serial_compute_error);
+            a.pPipelines?.fill(0);
+            a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+            return null;
+        }
+        infos.forEach((info, i) => {
             const id = a.pPipelines[i];
             const layout = ctx.objects.get(info.layout) || { sets: [], push_size: 0 };
             const pipeline = { type: "pipeline", rid: vk.new_rid(), bind_point: 1, layout: info.layout };
             const s = info.stage;
             vk.vx.command(VX.PIPELINE_CREATE, [pipeline.rid], json_bytes({ kind: "compute",
                 stages: [{ shader: (ctx.objects.get(s.module) || {}).rid || 0, stage: s.stage, entry: s.pName, constants: specialization(s.pSpecializationInfo) }],
+                ...(serial[i] ? { experimental_serial_compute: serial[i] } : {}),
                 set_count: layout.sets.length, push_size: layout.push_size }));
             ctx.objects.set(id, pipeline);
         });

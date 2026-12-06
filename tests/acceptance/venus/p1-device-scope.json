@@ -1,0 +1,136 @@
+{
+  "date": "2026-12-06",
+  "baseCommit": "66d787178e1c4cc53a6c21b7b64ef250907b9358",
+  "prototype": {
+    "id": "shaders.vulkan-device-scope-phased-prototype",
+    "mode": "emulated",
+    "description": "Hand-written ordered WebGPU passes, 8 physical workgroups of 32 invocations per pass."
+  },
+  "runs": {
+    "metal": {
+      "prototypeLog": "build/venus-p1/device-scope-metal.log",
+      "prototypeLogSha256": "a42cdc06ffff4b9df73b7547670ced58f15202c53ffc979159b8f17dda81271b",
+      "orderedViolations": {
+        "MP-atomic-rmw": 0,
+        "MP-fence-store-load": 0,
+        "WAR-atomic-rmw": 0,
+        "WAR-fence-store-load": 0
+      },
+      "reorderedViolations": {
+        "MP-atomic-rmw": 128,
+        "MP-fence-store-load": 128,
+        "WAR-atomic-rmw": 128,
+        "WAR-fence-store-load": 128
+      },
+      "p1CasesMatchingExpected": 30,
+      "p1ReportSha256": "ecf1fb9bf408ad3bcb4aca9173bf5cafb5e650520b948f6f8c651655be9d6245",
+      "guestCTS": {
+        "qpa": "build/venus-p1/device-scope-cts-metal/device-scope.qpa",
+        "qpaSha256": "80a4ae0f131887a31bf67b4643377dd4e999db237ad0953210708a79738f9616",
+        "finishedAt": "2026-12-06T03:46:54.243Z",
+        "browser": "Google Chrome 158.0.8127.108",
+        "adapter": "Apple M1 Pro",
+        "backend": "metal",
+        "guestAPI": "1.1.0",
+        "guestExitCode": 0,
+        "hostExitCode": 0,
+        "cases": 4,
+        "status": "Pass",
+        "serialDispatches": 800,
+        "guestComputeModulesSha256": [
+          "3b1e0bcf4fae369965d48f0c8b92f631c1bbdd32a0ee6768c953bd0ecd48d8de",
+          "a6ae9dbd9787fe18a4792ae6c6e9423de1215535e7bbffba5155d27633008ef1",
+          "af3e61b375df69cd9d51f7df63ac46de97d015250bbd9e54b636bbc80bb75651",
+          "f803382b878e980779b5735f60cd051cae3c99549d88b43a3f907267a03d3a88"
+        ]
+      }
+    },
+    "swiftshader": {
+      "prototypeLog": "build/venus-p1/device-scope-swiftshader.log",
+      "prototypeLogSha256": "3e3b8bcb3866e6a9d068521dd5b7568ffff3ba52eae2ccdf06396990d25d2c6c",
+      "orderedViolations": {
+        "MP-atomic-rmw": 0,
+        "MP-fence-store-load": 0,
+        "WAR-atomic-rmw": 0,
+        "WAR-fence-store-load": 0
+      },
+      "reorderedViolations": {
+        "MP-atomic-rmw": 128,
+        "MP-fence-store-load": 128,
+        "WAR-atomic-rmw": 128,
+        "WAR-fence-store-load": 128
+      },
+      "p1CasesMatchingExpected": 30,
+      "p1ReportSha256": "f7e5fcdedf5c3e7936e2149479dc95cce6e01bbd9dcd011167b19be205836a8e",
+      "guestCTS": {
+        "qpa": "build/venus-p1/device-scope-cts-swiftshader/device-scope.qpa",
+        "qpaSha256": "5441ab6adfe248acc1d476282a76ecea7c4c1fb6252bd0d6b5e3a93204dfac5a",
+        "finishedAt": "2026-12-06T03:46:50.905Z",
+        "browser": "Google Chrome 158.0.8127.108",
+        "adapter": "SwiftShader Device (LLVM 10.0.0)",
+        "backend": "vulkan",
+        "guestAPI": "1.1.0",
+        "guestExitCode": 0,
+        "hostExitCode": 0,
+        "cases": 4,
+        "status": "Pass",
+        "serialDispatches": 800,
+        "guestComputeModulesSha256": [
+          "3b1e0bcf4fae369965d48f0c8b92f631c1bbdd32a0ee6768c953bd0ecd48d8de",
+          "a6ae9dbd9787fe18a4792ae6c6e9423de1215535e7bbffba5155d27633008ef1",
+          "af3e61b375df69cd9d51f7df63ac46de97d015250bbd9e54b636bbc80bb75651",
+          "f803382b878e980779b5735f60cd051cae3c99549d88b43a3f907267a03d3a88"
+        ]
+      }
+    }
+  },
+  "serialProbe": {
+    "id": "shaders.vulkan-device-scope-serial",
+    "mode": "emulated",
+    "payload": [
+      20,
+      24,
+      120,
+      124
+    ],
+    "guard": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "observed": [
+      4294967295,
+      20,
+      24,
+      120
+    ]
+  },
+  "experimentScope": "Disabled by default. The Venus experiment serializes bounded acyclic storage-buffer compute in one physical invocation. These results cover the four listed device-scope cases; general parallel or graphics-stage semantics and performance remain unverified.",
+  "cts": {
+    "tag": "vulkan-cts-1.4.7.1",
+    "commit": "0d18b347943e5e843529a05c95220e27fe30c538",
+    "caseList": "tests/x64/vulkan-cts/p1-memory-model.txt",
+    "caseListSha256": "9a9e42986e85eda8c7e3f9c8d81326c4b2c8fc9db67d47371b1bb9768d971ce5",
+    "sourceArchiveSha256": "962633b543da7257a6e60bb6a63707511510cda59b4cd19c06236458babea45a",
+    "guestTarSha256": "50e5bf7abc3f1cb69ade1132d8a3bb6e61670957735c11b600cfd1d1369700eb",
+    "binarySha256": "951a733bb2cb731fe2257ab1c19af3ec3ac7b98215d88d0ea95852d12e8fba40",
+    "build": "x86_64-alpine-linux-musl, Clang 23.1.3, DEQP_TARGET=vulkan_headless, DEQP_DISABLE_VK_VIDEO_TESTS=ON, Release -O0. QPA reports releaseName unknown because the unmodified commit archive has no Git metadata.",
+    "image": "../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img",
+    "imageRecord": "tests/acceptance/venus/p0-baseline.json"
+  },
+  "defaultDeviceControl": {
+    "qpa": "build/venus-p1/device-scope-cts-default-metal/device-scope.qpa",
+    "qpaSha256": "8115450f61d51e7185ec6a5302ce20ba1c5c0cd37ba96dee3f21eb516ba098ed",
+    "finishedAt": "2026-12-06T03:46:31.457Z",
+    "browser": "Google Chrome 158.0.8127.108",
+    "adapter": "Apple M1 Pro",
+    "backend": "metal",
+    "guestAPI": "1.1.0",
+    "guestExitCode": 0,
+    "hostExitCode": 0,
+    "cases": 4,
+    "status": "NotSupported",
+    "serialDispatches": 0
+  }
+}

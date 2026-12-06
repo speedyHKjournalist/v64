@@ -69,6 +69,7 @@ mod samplemask;
 mod sizes;
 mod tessellation;
 mod sampling;
+mod serial_compute;
 mod split;
 mod structio;
 mod subpass;
@@ -333,6 +334,7 @@ pub struct XfbInput {
 /// shader, or a geometry shader's compute shader (its resources' group)
 enum Mode<'a> {
     Shader,
+    SerialCompute,
     Xfb(&'a XfbInput),
     Geometry(u32),
     Tessellation(tessellation::Stage, u32),
@@ -538,9 +540,14 @@ fn translate_with(bytes: &[u8], options: &Options, mode: Mode) -> Result<String,
     let _ = info;
     naga::compact::compact(&mut module, naga::compact::KeepUnused::Yes);
     let info = validate(&module)?;
-    let mut wgsl = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
-        .map_err(|e| format!("WGSL: {:?}", e))?;
-    explicit_layout(&module, &mut wgsl);
+    let mut wgsl = if matches!(mode, Mode::SerialCompute) {
+        serial_compute::write(&module, options.immediates_group, options.immediates_binding)?
+    } else {
+        let mut wgsl = naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+            .map_err(|e| format!("WGSL: {:?}", e))?;
+        explicit_layout(&module, &mut wgsl);
+        wgsl
+    };
     if let Some(f) = &finished {
         geometry::replace_stubs(&mut wgsl, f)?;
         appended = f.appended.clone();
@@ -736,6 +743,7 @@ pub unsafe extern "C" fn vx_translate_tessellation(ptr: *const u8, len: usize, c
 
 /// # Safety
 /// `ptr` holds `len` bytes; `flags` bit 0: keep Vulkan's clip space (Options);
+/// `flags` bit 4: emit the wrapper for a verified, specialized compute shader.
 /// `storage` holds `storage_count` words, the uniform buffers to make
 /// storage (Options::storage_uniforms; null when none)
 #[no_mangle]
@@ -749,7 +757,8 @@ pub unsafe extern "C" fn vx_translate(ptr: *const u8, len: usize, immediates_gro
     };
     let options = Options { immediates_group, immediates_binding, keep_coordinate_space: flags & 1 != 0, storage_uniforms,
         drop_frag_depth: flags & 2 != 0, reverse_depth: flags & 4 != 0, gl_depth: flags & 8 != 0, int_wraps };
-    let answer = match translate(bytes, &options) {
+    let mode = if flags & 16 != 0 { Mode::SerialCompute } else { Mode::Shader };
+    let answer = match translate_with(bytes, &options, mode) {
         Ok(json) => json,
         Err(error) => format!("{{\"error\":{}}}", quote(&error)),
     };

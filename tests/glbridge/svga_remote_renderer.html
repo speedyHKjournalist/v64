@@ -7,7 +7,7 @@
 // The browser half of tests/x64/gpu_remote_renderer.mjs: the SVGA renderer,
 // on this page's WebGPU, for a device in a node process at the other end of
 // the WebSocket. The frame format is described there.
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13 };
 // the renderer's warnings go to the harness, for its log
 for(const method of ["warn", "error"])
 {
@@ -26,6 +26,8 @@ const socket = new WebSocket(params.get("ws"));
 socket.binaryType = "arraybuffer";
 let to_renderer = null;
 let report_webgpu = params.has("webgpu_info");
+const serial_compute = params.has("serial_compute");
+let previous_serial_count = 0;
 const properties = value => {
     const result = {};
     for(const key in value)
@@ -56,6 +58,12 @@ const renderer = V86SVGARenderer({
         if(message.type === "write") send(TYPES.write, message.offset, message.bytes);
         else if(message.type === "done")
         {
+            if(serial_compute && renderer.vx)
+            {
+                const count = renderer.vx.stats.serialDispatches || 0;
+                if(count > previous_serial_count) send(TYPES.serial_dispatches, count - previous_serial_count);
+                previous_serial_count = count;
+            }
             if(report_webgpu && renderer.vx)
             {
                 report_webgpu = false;
@@ -83,7 +91,7 @@ const renderer = V86SVGARenderer({
         else if(message.type === "caps") send(TYPES.caps, +!!message.present | +!!message.textureCompressionBC << 1);
     },
     listen: handler => { to_renderer = handler; },
-}, {});
+}, { experimentalSerialCompute: serial_compute });
 let batches = 0;
 globalThis.remoteSocket = socket;
 socket.onopen = () => {

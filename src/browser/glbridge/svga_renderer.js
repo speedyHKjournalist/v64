@@ -134,7 +134,8 @@
             if (!VX) throw new Error("the renderer needs vx_executor.js (libv86-webgpu.js)");
             // (GX's surfaces: the images Venus imports from virtio-gpu resources)
             const peer = { surface: sid => gx && gx.surfaces ? gx.surfaces.get(sid) || null : null };
-            vx = new VX.VXExecutor({ device: executor.device, formats: global.V86VenusFormats, peer });
+            vx = new VX.VXExecutor({ device: executor.device, formats: global.V86VenusFormats, peer,
+                experimentalSerialCompute: options.experimentalSerialCompute });
             return vx;
         };
 

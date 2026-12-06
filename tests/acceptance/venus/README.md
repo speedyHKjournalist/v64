@@ -67,8 +67,8 @@ requires an applicable mustpass run and evidence for each mandatory row.
 ## P1 WebGPU feasibility probes
 
 Run each configuration from the repository root. The runner checks the observed
-adapter and compares every case ID and classification with the [recorded
-results](p1-feasibility.json). A missing case, unexpected GPU validation error,
+adapter and compares every case ID and classification with the [P1
+results](p1-feasibility.json) and [device-scope follow-up](p1-device-scope.json). A missing case, unexpected GPU validation error,
 readback mismatch or changed classification exits nonzero. The full report,
 including inputs, outputs and blocker evidence, is in
 `build/venus-p1/{metal,swiftshader}.json`. Pass a case ID to reproduce one
@@ -91,15 +91,50 @@ standalone WebGPU). The advertised guest API and release decision are in the
 The four [device-scope CTS cases](../../x64/vulkan-cts/p1-memory-model.txt) are
 selected from the [pinned mustpass shard](https://github.com/KhronosGroup/VK-GL-CTS/blob/0d18b347943e5e843529a05c95220e27fe30c538/external/vulkancts/mustpass/main/vk-default/memory-model.txt).
 They exercise message passing and write-after-read with coherent atomic RMW
-and noncoherent fence operations. On both P1 guest runs, the Venus ICD
+and noncoherent fence operations. On both original P1 guest runs, the Venus ICD
 reported API 1.1.0 and omitted `VK_KHR_vulkan_memory_model` from its device
 extensions. Its device cannot enable the features required by the
 [upstream support check](https://github.com/KhronosGroup/VK-GL-CTS/blob/0d18b347943e5e843529a05c95220e27fe30c538/external/vulkancts/modules/vulkan/memory_model/vktMemoryModelMessagePassing.cpp#L188-L206).
-The P1 record marks these four cases unexecuted. Once the guest can enable
-`vulkanMemoryModel` and `vulkanMemoryModelDeviceScope`, copy the list into
-the guest and run the pinned CTS from its binary/data directory.
+The original P1 record marks these four cases unexecuted. The follow-up runs
+them using the opt-in compute path described below. The equivalent command
+inside the CTS binary/data directory is
 
 ```sh
 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json \
   ./deqp-vk --deqp-caselist-file=/tmp/p1-memory-model.txt --deqp-log-filename=p1-memory-model.qpa
+```
+
+### Device-scope compute experiment
+
+The browser probe uses ordered compute passes for message passing and
+write-after-read, with a deliberate reordering as a negative control.
+To exercise the guest SPIR-V, the CTS harness enables a separate serial
+compute mode on both its Venus model and VX renderer. The guest must request
+`VK_KHR_vulkan_memory_model` and enable the memory-model feature. The
+experimental renderer executes virtual invocations sequentially within one
+physical WebGPU invocation. Its storage barrier orders adjacent invocation
+bodies. The probe covers bounded, acyclic compute shaders using distinct
+storage-buffer ranges; other shader stages, workgroup memory and spinning
+consumers are outside this mode.
+
+Build `deqp-vk` for Alpine x86_64 from the [pinned CTS release](sources.json)
+with the upstream headless target. Package the executable and its Vulkan
+data into a tar with paths `cts/deqp-vk`, `cts/vulkan/…` and
+`cts/p1-memory-model.txt`. The last file must match the repository case list.
+The test runner attaches this tar as the second disk, selects the guest Venus
+ICD, and saves the guest exit status, QPA, binary digest and renderer counts.
+Each experimental run must pass all four cases and execute 800 serial
+dispatches. The default-device control requires four `NotSupported` results
+for the missing memory-model feature and zero serial dispatches.
+
+```sh
+make build/v86-virtio-gpu.js glbridge
+export WASM_PATH="$PWD/build/v86.wasm"
+export GPU_SYSTEM_DISK="../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img"
+export GPU_VENUS_CTS_TAR="build/venus-p1/cts-1.4.7.1/cts.tar"
+export GPU_ADAPTER=virtio_gpu GPU_LEVEL=venus GPU_SCENARIO=venus GPU_RENDERER=chrome
+GPU_OUT=build/venus-p1/cts-metal node tests/x64/linux_gpu.mjs
+GL_SWIFTSHADER=1 GPU_OUT=build/venus-p1/cts-swiftshader node tests/x64/linux_gpu.mjs
+GPU_VENUS_CTS_DEFAULT=1 GPU_OUT=build/venus-p1/cts-default node tests/x64/linux_gpu.mjs
+unset GPU_VENUS_CTS_TAR
 ```

@@ -41,7 +41,7 @@
     // for its sampler (below 960: xfb.rs binds from there)
     const ELEMENTS = 300, ELEMENTS_END = 960;
     /** vx_naga's translation flags */
-    const TRANSLATE = { KEEP: 1, NO_DEPTH: 2, REVERSE_DEPTH: 4 };
+    const TRANSLATE = { KEEP: 1, NO_DEPTH: 2, REVERSE_DEPTH: 4, SERIAL_COMPUTE: 16 };
     /** The descriptor (binding * 1024 + element) a WGSL binding is of */
     const descriptorKey = binding => binding >= ELEMENTS && binding < ELEMENTS_END ?
         ((binding - ELEMENTS) >> 5) * 1024 + ((binding - ELEMENTS) >> 1 & 15) : (binding >> 1) * 1024;
@@ -101,12 +101,15 @@
     const ADDRESS = ["repeat", "mirror-repeat", "clamp-to-edge", "clamp-to-edge", "mirror-repeat"];
     const COMPARE = ["never", "less", "equal", "less-equal", "greater", "not-equal", "greater-equal", "always"];
 
+    class SerialComputeError extends Error {}
+
     class VXExecutor {
         /**
          * @param options { device, formats: VkFormat -> [WebGPU format, capabilities, vertex format, bytes] }
          */
         constructor(options) {
             this.device = options.device;
+            this.experimentalSerialCompute = options.experimentalSerialCompute === true;
             this.formats = options.formats || global.V86VenusFormats || {};
             /** a pipeline's buffers' least binding sizes (group << 16 | binding), by its groups (which its variants share) */
             this.bindingSizes = new WeakMap();
@@ -121,6 +124,7 @@
             this.warnings = [];
             this.errors = 0;
             this.stats = { batches: 0, commands: 0, readbacks: 0, submits: 0, draws: 0, dispatches: 0, pipelines: 0 };
+            if (this.experimentalSerialCompute) this.stats.serialDispatches = 0;
             this.write = null;
             this.nagaUrl = options.nagaUrl || global.V86VenusNagaUrl || (SCRIPT ? new URL("vx_naga.wasm", SCRIPT).href : "vx_naga.wasm");
             this.naga = null;
@@ -189,6 +193,7 @@
             if (words[0] !== VX_MAGIC) throw new Error("not a VX batch");
             const end = Math.min(words[2], words.length);
             this.stats.batches++;
+            const serialBefore = this.stats.serialDispatches;
             // (WebGPU's validation errors come later: what a batch did wrong is warned about)
             this.device.pushErrorScope("validation");
             for (let at = 4; at + 2 <= end;) {
@@ -201,13 +206,21 @@
                     // (pipelines wait for their shaders' translation)
                     if (r && r.then) await r;
                 } catch (error) {
+                    if (error instanceof SerialComputeError) {
+                        await this.device.popErrorScope();
+                        throw error;
+                    }
                     this.errors++;
                     this.warn("exception:" + op + ":" + error.message, "VX op " + op + " failed: " + (error.stack || error));
                 }
             }
             this.endPasses();
             this.flushEncoder();
-            this.device.popErrorScope().then(error => {
+            const validation = this.device.popErrorScope();
+            if (this.stats.serialDispatches !== serialBefore) {
+                const error = await validation;
+                if (error) throw new SerialComputeError("experimental Vulkan memory model: " + error.message);
+            } else validation.then(error => {
                 if (!error) return;
                 this.errors++;
                 this.warn("validation:" + error.message.slice(0, 80), "WebGPU: " + error.message);
@@ -1586,6 +1599,10 @@
             this.objects.set(id, p);
             this.stats.pipelines++;
             try {
+                if (d.experimental_serial_compute) {
+                    await this.createSerialPipeline(p, d.experimental_serial_compute);
+                    return;
+                }
                 const shaders = d.stages.map(stage => {
                     const shader = this.objects.get(stage.shader);
                     if (!shader) throw new Error("no shader " + stage.shader);
@@ -1701,9 +1718,33 @@
                 p.descriptor = descriptor;
                 p.gpu = await this.device.createRenderPipelineAsync(descriptor);
             } catch (error) {
+                if (d.experimental_serial_compute) throw new SerialComputeError("experimental Vulkan memory model: " + error.message);
                 p.error = String(error && error.message || error);
                 this.warn("pipeline:" + p.error, "a pipeline failed: " + p.error);
             }
+        }
+
+        async createSerialPipeline(p, serial) {
+            if (!this.experimentalSerialCompute || !p.compute || p.desc.stages.length !== 1 || p.push !== p.desc.set_count)
+                throw new Error("experimental serial compute is disabled or the layout is unsupported");
+            await this.loadNaga();
+            const shader = { spirv: new Uint8Array(Uint32Array.from(serial.code).buffer), translations: new Map() };
+            const t = this.translateNow(shader, p.push, TRANSLATE.SERIAL_COMPUTE);
+            if (t.error) throw new Error(t.error);
+            const [entry] = t.entries;
+            if (t.entries.length !== 1 || entry.name !== p.desc.stages[0].entry || t.overrides.length ||
+                !entry.workgroup.every((size, axis) => size === serial.workgroup[axis])) throw new Error("unexpected virtual compute entry point");
+            const sizes = new Map();
+            this.bindingSizes.set(p.groups, sizes);
+            for (const [group, binding, kind, size] of entry.bindings) {
+                if (group >= p.push || !["storage", "storage-rw"].includes(kind)) throw new Error("non-storage shader binding");
+                if (!p.groups.has(group)) p.groups.set(group, new Map());
+                p.groups.get(group).set(binding, kind);
+                sizes.set(group << 16 | binding, size);
+            }
+            p.gpu = await this.device.createComputePipelineAsync({ layout: "auto", compute: { module: t.module, entryPoint: "vx_serial_main" } });
+            p.workgroup = entry.workgroup;
+            p.serialLimit = serial.max_invocations;
         }
 
         /** a fragment stage that writes nothing */
@@ -2702,6 +2743,10 @@
             const p = this.state.compute;
             if (!p || !p.gpu) return;
             this.stats.dispatches++;
+            if (p.serialLimit) {
+                this.dispatchSerial(p, b, indirect);
+                return;
+            }
             if (p.desc.push_size && p.groups.has(p.push)) this.pushWrite();
             this.endPass();
             this.swizzleCopies(p, 1);
@@ -2728,6 +2773,49 @@
                 const m = this.memory(b[0]);
                 if (m) pass.dispatchWorkgroupsIndirect(m.buffer, b[1] + b[2] * 0x100000000);
             } else pass.dispatchWorkgroups(b[0], b[1], b[2]);
+        }
+
+        dispatchSerial(p, b, indirect) {
+            const reject = detail => { throw new SerialComputeError("experimental Vulkan memory model: " + detail); };
+            if (indirect || b.length !== 3) reject("only direct dispatch is supported");
+            if (b.some(size => size === 0)) return;
+            if (b[0] * b[1] * b[2] * p.workgroup.reduce((a, b) => a * b) > p.serialLimit) reject("virtual invocation budget exceeded");
+            this.endPasses();
+            const sizes = this.bindingSizes.get(p.groups);
+            const ranges = new Map();
+            for (const [group, used] of p.groups) {
+                const contents = this.state.groups[1].get(group);
+                for (const binding of used.keys()) {
+                    const d = contents?.descriptors.get(descriptorKey(binding));
+                    const m = d && this.memory(d.rid);
+                    if (!m || (d.type !== 7 && d.type !== 9) || d.offset % 4 || d.size % 4 ||
+                        d.size < sizes.get(group << 16 | binding) || d.offset + d.size > m.size) reject("invalid storage buffer binding");
+                    if (!ranges.has(m.buffer)) ranges.set(m.buffer, []);
+                    const others = ranges.get(m.buffer), end = d.offset + d.size;
+                    if (others.some(([first, last]) => d.offset < last && first < end)) reject("overlapping storage buffer bindings");
+                    others.push([d.offset, end]);
+                }
+            }
+            const writable = this.writableBuffers(p);
+            const groups = [];
+            for (const group of p.groups.keys()) {
+                const bg = this.bindGroup(p, 1, group, writable);
+                if (!bg) reject("missing storage buffer binding");
+                groups.push([group, bg]);
+            }
+            const encoder = this.encoder();
+            const counts = this.scratch(16, BUFFER.UNIFORM | BUFFER.COPY_DST);
+            const dimensions = new Uint32Array([b[0], b[1], b[2], 0]);
+            encoder.copyBufferToBuffer(this.staging(new Uint8Array(dimensions.buffer)), 0, counts, 0, 16);
+            const countsGroup = this.device.createBindGroup({ layout: p.gpu.getBindGroupLayout(p.push),
+                entries: [{ binding: PUSH_BINDING, resource: { buffer: counts } }] });
+            const pass = encoder.beginComputePass();
+            pass.setPipeline(p.gpu);
+            for (const [group, bg] of groups) pass.setBindGroup(group, bg);
+            pass.setBindGroup(p.push, countsGroup);
+            pass.dispatchWorkgroups(1);
+            pass.end();
+            this.stats.serialDispatches++;
         }
 
         /**

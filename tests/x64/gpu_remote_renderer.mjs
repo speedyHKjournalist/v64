@@ -24,7 +24,7 @@ import { createHash as create_hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13 };
 
 /** One binary WebSocket frame, server to client (not masked) */
 function frame(payload)
@@ -141,6 +141,11 @@ export async function create_remote_renderer(options = {})
             const type = message[0];
             if(type === TYPES.ready) { ready_resolve(); return; }
             if(type === TYPES.log) { const line = message.subarray(1).toString(); if(options.on_log) options.on_log(line); else console.log("renderer: " + line); return; }
+            if(type === TYPES.serial_dispatches && options.serial_compute && message.length === 5)
+            {
+                stats.serialDispatches = (stats.serialDispatches || 0) + message.readUInt32LE(1);
+                return;
+            }
             if(type === TYPES.webgpu_info && options.webgpu_info)
             {
                 webgpu = { ...JSON.parse(message.subarray(1).toString()), version, requestedSwiftShader: software };
@@ -178,7 +183,7 @@ export async function create_remote_renderer(options = {})
         ...(software ? ["--use-webgpu-adapter=swiftshader", "--use-gpu-in-tests"] : []),
         ...(options.webgpu_info ? ["--enable-webgpu-developer-features"] : []),
         `http://127.0.0.1:${port}/tests/glbridge/${options.page || "svga_remote_renderer.html"}?ws=ws://127.0.0.1:${port}/renderer` +
-            (options.webgpu_info ? "&webgpu_info=1" : ""),
+            (options.webgpu_info ? "&webgpu_info=1" : "") + (options.serial_compute ? "&serial_compute=1" : ""),
     ], { stdio: ["ignore", "ignore", "pipe"] });
     // A harness stopped by a signal skips close(); Chrome would outlive it
     const kill_browser = () => browser.kill("SIGKILL");

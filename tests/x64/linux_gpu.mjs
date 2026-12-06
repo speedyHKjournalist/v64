@@ -53,6 +53,14 @@ assert.ok(!arm || adapter === "virtio_gpu", "the virt machine has virtio_gpu onl
 const scenario = process.env.GPU_SCENARIO || "drm";
 const venus_baseline = scenario === "venus" && !arm;
 const system_disk = process.env.GPU_SYSTEM_DISK;
+const device_scope_cts = process.env.GPU_VENUS_CTS_TAR;
+const cts_serial_compute = !!device_scope_cts && process.env.GPU_VENUS_CTS_DEFAULT !== "1";
+if(device_scope_cts)
+{
+    assert.ok(system_disk && venus_baseline && process.env.GPU_RENDERER === "chrome",
+        "GPU_VENUS_CTS_TAR requires an installed x86_64 disk and the Venus Chrome baseline");
+    assert.ok(fs.statSync(device_scope_cts).isFile(), "CTS tar disk missing");
+}
 assert.ok(!system_disk || venus_baseline, "GPU_SYSTEM_DISK is supported by the x86_64 Venus scenario");
 const apk_repo = process.env.GPU_APK_REPO || directory + (system_disk ? "disk-repo" : "gpu-repo");
 const out = process.env.GPU_OUT || path.join(directory, "gpu-" + adapter + (process.env.GPU_LEVEL ? "-" + process.env.GPU_LEVEL : ""));
@@ -281,7 +289,7 @@ const SCENARIOS = {
                 /VKTEST done 0 failures[\s\S]*STEP_VKTEST_DONE/],
         ] : [
             ["tar -xf /dev/sdb -C /tmp && echo STEP_VKTEST_READY", /STEP_VKTEST_READY/],
-            ["HOST venus-baseline", null],
+            [device_scope_cts ? "HOST device-scope-cts" : "HOST venus-baseline", null],
         ]),
         ["HOST stats", null],
     ],
@@ -549,9 +557,12 @@ function build_vktest()
     return dir + "vktest.tar";
 }
 const LINKER_EMULATION = arm ? "aarch64linux" : "elf_x86_64";
-const gltest = steps.some(step => step[0].includes("$TESTS")) ? (scenario === "venus" ? build_vktest() : build_gltest()) : null;
+const gltest = device_scope_cts || (steps.some(step => step[0].includes("$TESTS")) ? (scenario === "venus" ? build_vktest() : build_gltest()) : null);
 
-const remote = LEVEL_3D && process.env.GPU_RENDERER === "chrome" ? await create_remote_renderer({ webgpu_info: venus_baseline }) : null;
+const remote = LEVEL_3D && process.env.GPU_RENDERER === "chrome" ? await create_remote_renderer({
+    webgpu_info: venus_baseline, serial_compute: cts_serial_compute,
+    shader_dir: device_scope_cts ? path.join(out, "shaders") : undefined,
+}) : null;
 const trace = LEVEL_3D && !remote ?
     create_trace_renderer(path.join(out, "trace.bin"), { adapter, level: process.env.GPU_LEVEL, scenario }) : null;
 // VENUS_TRACE=1: the Venus commands the device runs, as decoded (venus.js's on_command)
@@ -617,7 +628,7 @@ async function wait_for(pattern, from)
     throw new Error("timed out waiting for " + pattern);
 }
 
-async function capture_venus_output(name, command)
+async function capture_venus_output(name, command, filename = name + ".txt")
 {
     const file = "/tmp/venus-" + name;
     const from = serial.length;
@@ -630,10 +641,46 @@ async function capture_venus_output(name, command)
     const match = marker.exec(tail.replaceAll("\r", ""));
     assert.ok(match, "missing or incomplete guest output for " + name);
     const bytes = gunzipSync(Buffer.from(match[2], "base64"));
-    const filename = name + ".txt", status = Number(match[1]);
+    const status = Number(match[1]);
     fs.writeFileSync(path.join(out, filename), bytes);
     baseline.files[filename] = { guestExitCode: status, bytes: bytes.length };
     return { status, log: bytes.toString("utf8") };
+}
+
+async function run_device_scope_cts()
+{
+    const prefix = "export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json; ";
+    const summary = await capture_venus_output("venus-vulkaninfo-summary", prefix + "vulkaninfo --summary");
+    assert.equal(summary.status, 0);
+    const identity = read_vulkaninfo(summary.log, drivers.venus);
+    const expected = fs.readFileSync(path.join(root, "tests/x64/vulkan-cts/p1-memory-model.txt"), "utf8");
+    const cases = await capture_venus_output("cts-cases", "cat /tmp/cts/p1-memory-model.txt");
+    assert.equal(cases.status, 0);
+    assert.equal(cases.log, expected, "CTS package must use the pinned case list");
+    const binary = await capture_venus_output("cts-binary", "sha256sum /tmp/cts/deqp-vk");
+    assert.equal(binary.status, 0);
+    const exec = await capture_venus_output("cts", prefix + "cd /tmp/cts && LD_LIBRARY_PATH=/tmp/cts/lib " +
+        "./deqp-vk --deqp-caselist-file=p1-memory-model.txt --deqp-log-filename=device-scope.qpa " +
+        "--deqp-log-images=disable --deqp-log-shader-sources=disable");
+    const qpa = await capture_venus_output("cts-qpa", "cat /tmp/cts/device-scope.qpa", "device-scope.qpa");
+    const dispatches = remote.stats.serialDispatches ?? 0;
+    baseline.deviceScopeCTS = { identity, binarySha256: binary.log.trim().split(/\s+/)[0], exitCode: exec.status,
+        serialCompute: cts_serial_compute, serialDispatches: dispatches };
+    assert.equal(qpa.status, 0, exec.log);
+    const blocks = qpa.log.split(/^#beginTestCaseResult /m).slice(1);
+    const results = blocks.map(block => {
+        const name = block.slice(0, block.indexOf("\n")).trim();
+        const complete = /^#endTestCaseResult$/m.test(block) && !/^#terminateTestCaseResult/m.test(block);
+        return [name, complete ? /<Result StatusCode="([^"]+)"/.exec(block)?.[1] : "Incomplete"];
+    });
+    baseline.deviceScopeCTS.results = Object.fromEntries(results);
+    assert.equal(exec.status, 0, exec.log);
+    assert.match(qpa.log, /^#endSession$/m);
+    const status = cts_serial_compute ? "Pass" : "NotSupported";
+    assert.deepEqual(results.sort(), expected.trim().split("\n").map(name => [name, status]).sort());
+    if(!cts_serial_compute) assert.ok(blocks.every(block => block.includes("vulkanMemoryModel not supported")));
+    // Each upstream case submits four command buffers of fifty dispatches.
+    assert.equal(dispatches, cts_serial_compute ? results.length * 4 * 50 : 0, "serial compute dispatch count");
 }
 
 async function run_venus_baseline()
@@ -693,6 +740,7 @@ try
     const cpu = emulator.v86.cpu;
     if(!arm) cpu.wm.exports.set_x64_test_capabilities(1);
     const venus = cpu.devices.graphics_adapter && cpu.devices.graphics_adapter.device["virtio_gpu"]?.venus;
+    if(cts_serial_compute) venus.vk.experimental_serial_compute = true;
     if(venus && +process.env.VENUS_TRACE)
     {
         venus.on_command = (name, a) => {
@@ -772,6 +820,7 @@ try
             // HOST snapshot (saved, then restored in place)
             const [verb, ...values] = command.slice(5).split(" ");
             if(verb === "venus-baseline") await run_venus_baseline();
+            else if(verb === "device-scope-cts") await run_device_scope_cts();
             else if(verb === "set_display_size") emulator.set_display_size(...values.map(Number));
             // HOST pointer <x> <y> (fractions of the screen), HOST click, HOST type <text>,
             // HOST touch [<x> <y> ...] (the touches now, fractions of the screen; none: all lifted)
