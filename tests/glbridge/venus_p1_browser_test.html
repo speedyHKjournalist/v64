@@ -5,7 +5,8 @@
 <script type="module">
 const result = document.querySelector("#result");
 const params = new URLSearchParams(location.search);
-const groups = ["bindings", "shaders", "graphics"];
+const filter = params.get("case");
+const groups = filter === "p2" || filter?.startsWith("p2.") ? ["p2"] : ["bindings", "shaders", "graphics"];
 const check = (value, message) => { if(!value) throw new Error(message); };
 
 async function readBytes(device, buffer, size, offset = 0)
@@ -45,7 +46,11 @@ try
     }
     device = await adapter.requestDevice({
         requiredLimits: { maxTextureArrayLayers: Math.min(2048, adapter.limits.maxTextureArrayLayers) },
-        requiredFeatures: ["subgroups", "shader-f16"].filter(name => adapter.features.has(name)),
+        requiredFeatures: ["subgroups", "shader-f16",
+            ...(filter === "p2" || filter === "p2.clip-distances" ? ["clip-distances"] : []),
+            ...(filter === "p2" || filter === "p2.bc-textures" || filter === "p2.bc-native" ?
+                ["texture-compression-bc", "texture-compression-bc-sliced-3d", "texture-compression-unaligned", "texture-component-swizzle"] : [])]
+            .filter(name => adapter.features.has(name)),
     });
     report.features = [...device.features].sort();
     report.limits = {};
@@ -73,11 +78,10 @@ try
         check(report.control.join() === "17,0,31", "GPU control readback mismatch");
     }
     finally { control.destroy(); }
-    const filter = params.get("case");
     for(const group of groups)
     {
         if(filter && filter !== group && !filter.startsWith(group + ".")) continue;
-        const { cases } = await import("./venus_p1/" + group + ".mjs");
+        const { cases } = await import(group === "p2" ? "./venus_p2/buffers.mjs" : "./venus_p1/" + group + ".mjs");
         for(const [id, run] of Object.entries(cases))
         {
             check(id.startsWith(group + "."), "Unexpected case ID " + id);

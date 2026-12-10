@@ -97,8 +97,13 @@ pub(super) fn lower(words: &[u32]) -> Result<Cow<'_, [u32]>, String> {
             }
         }
     }
-    if globals.iter().any(|w| matches!(opcode(w), Some(Decorate | DecorateId | GroupDecorate)) &&
-        w[1..].iter().any(|id| dynamic.contains_key(id) || loads.contains_key(id))) {
+    let replaced = |id| dynamic.contains_key(id) || loads.contains_key(id);
+    let non_uniform = |w: &[u32]| w.len() == 3 && opcode(w) == Some(Decorate) && w[2] == Decoration::NonUniform as u32;
+    if globals.iter().any(|w| match opcode(w) {
+        Some(Decorate | DecorateId) => w.get(1).is_some_and(replaced) && !non_uniform(w),
+        Some(GroupDecorate) => w.iter().skip(2).any(replaced),
+        _ => false,
+    }) {
         return unsupported("decorated dynamic descriptor pointer or load");
     }
     let mut id_bound = words[3];
@@ -155,7 +160,9 @@ pub(super) fn lower(words: &[u32]) -> Result<Cow<'_, [u32]>, String> {
     }
     let mut output = words[..5].to_vec();
     for &w in globals {
-        if opcode(w) == Some(Name) && w.get(1).is_some_and(|id| dynamic.contains_key(id) || loads.contains_key(id)) { continue; }
+        // Each generated access now names one constant descriptor. The
+        // eliminated pointer/load's NonUniform decoration has no target.
+        if (opcode(w) == Some(Name) || non_uniform(w)) && w.get(1).is_some_and(replaced) { continue; }
         output.extend_from_slice(w);
     }
     for (i, id) in case_constants.into_iter().enumerate() { emit(&mut output, Constant, &[integer, id, i as u32]); }

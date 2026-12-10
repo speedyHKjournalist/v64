@@ -9,7 +9,7 @@
 import { bind_address_space } from "./venus_address.js";
 import { VX } from "../renderer_protocol.js";
 import { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_EVENT_SET, VK_EVENT_RESET, VK_ERROR_FEATURE_NOT_PRESENT,
-    REMAINING, QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM } from "./venus_device_info.js";
+    REMAINING, QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM, DESCRIPTOR_INLINE_UNIFORM_BLOCK } from "./venus_device_info.js";
 import { lo, hi, range_size } from "./venus_vk_resources.js";
 import { track_host_copy_layout } from "./venus_vk_host_copy.js";
 
@@ -20,13 +20,41 @@ const SEMAPHORE_WAIT_ANY = 1;
 const FENCE_CREATE_SIGNALED = 1;
 const QUERY_RESULT_64 = 1, QUERY_RESULT_WAIT = 2, QUERY_RESULT_WITH_AVAILABILITY = 4;
 const QUERY_TYPE_OCCLUSION = 0;
+const QUERY_CONTROL_PRECISE = 1;
+
+function query_state(pool)
+{
+    // Older snapshots stored only the last completed availability.
+    if(!pool.submitted) pool.submitted = pool.available.slice();
+    if(!pool.generation) pool.generation = new Uint32Array(pool.count);
+}
+
+function reset_queries(pool, first, count)
+{
+    query_state(pool);
+    pool.available.fill(0, first, first + count);
+    pool.submitted.fill(0, first, first + count);
+    for(let q = first; q < first + count; q++) pool.generation[q]++;
+}
+const DYNAMIC_STATE = {
+    "vkCmdSetCullMode": [1000267000, "cullMode"],
+    "vkCmdSetFrontFace": [1000267001, "frontFace"],
+    "vkCmdSetPrimitiveTopology": [1000267002, "primitiveTopology"],
+    "vkCmdSetDepthTestEnable": [1000267006, "depthTestEnable"],
+    "vkCmdSetDepthWriteEnable": [1000267007, "depthWriteEnable"],
+    "vkCmdSetDepthCompareOp": [1000267008, "depthCompareOp"],
+    "vkCmdSetStencilTestEnable": [1000267010, "stencilTestEnable"],
+    "vkCmdSetRasterizerDiscardEnable": [1000377001, "rasterizerDiscardEnable"],
+    "vkCmdSetDepthBiasEnable": [1000377002, "depthBiasEnable"],
+    "vkCmdSetPrimitiveRestartEnable": [1000377004, "primitiveRestartEnable"],
+};
 
 /**
  * The occlusion query pool a render pass uses (WebGPU's passes name theirs
- * when they begin): the first one begun before the pass ends
- * @return {Object} the pool or null
+ * when they begin). The experimental profile also scans for later queries
+ * that request exact counts.
  */
-function occlusion_pool(ctx, commands, from)
+function scan_occlusion(ctx, commands, from, allow_precise, result)
 {
     for(let i = from; i < commands.length; i++)
     {
@@ -35,24 +63,32 @@ function occlusion_pool(ctx, commands, from)
         if(name === "vkCmdBeginQuery" || name === "vkCmdBeginQueryIndexedEXT")
         {
             const pool = ctx.objects.get(a.queryPool);
-            if(pool && pool.query_type === QUERY_TYPE_OCCLUSION) return pool;
+            if(pool && pool.query_type === QUERY_TYPE_OCCLUSION)
+            {
+                if(!result.occlusion) result.occlusion = pool;
+                if(allow_precise && result.occlusion === pool && (a.flags & QUERY_CONTROL_PRECISE))
+                    result.precise_occlusion = true;
+                if(!allow_precise || result.precise_occlusion) return;
+            }
         }
         if(name === "vkCmdExecuteCommands")
         {
             for(const id of a.pCommandBuffers || [])
             {
-                const secondary = ctx.objects.get(id), pool = secondary && occlusion_pool(ctx, secondary.commands, 0);
-                if(pool) return pool;
+                const secondary = ctx.objects.get(id);
+                if(secondary) scan_occlusion(ctx, secondary.commands, 0, allow_precise, result);
+                if(result.occlusion && (!allow_precise || result.precise_occlusion)) return;
             }
         }
     }
-    return null;
 }
 
-/** a timeline value's wait can go to the renderer: it is signaled, or a signal of it went first */
-function timeline_ready(semaphore, value)
+/** A multiview query writes consecutive entries in active-view order. */
+function view_query_count(pass)
 {
-    return semaphore.value >= value || semaphore.submitted >= value;
+    let count = 0;
+    for(let mask = pass?.view_mask || 0; mask; mask >>>= 1) count += mask & 1;
+    return count || 1;
 }
 
 /**
@@ -243,8 +279,8 @@ export const COMMAND_HANDLERS = {
         const semaphore = ctx.objects.get(a.pSignalInfo.semaphore);
         if(semaphore)
         {
-            semaphore.value = Math.max(semaphore.value, a.pSignalInfo.value);
-            semaphore.submitted = Math.max(semaphore.submitted, semaphore.value);
+            if(a.pSignalInfo.value > semaphore.value) semaphore.value = a.pSignalInfo.value;
+            if(semaphore.value > semaphore.submitted) semaphore.submitted = semaphore.value;
             vk.wake();
         }
         a.ret = VK_SUCCESS;
@@ -340,7 +376,7 @@ export const COMMAND_HANDLERS = {
     "vkResetQueryPool": function(vk, ctx, a)
     {
         const pool = ctx.objects.get(a.queryPool);
-        if(pool) pool.available.fill(0, a.firstQuery, a.firstQuery + a.queryCount);
+        if(pool) reset_queries(pool, a.firstQuery, a.queryCount);
         return null;
     },
     "vkGetQueryPoolResults": function(vk, ctx, a)
@@ -416,6 +452,9 @@ export function command_state()
 const RENDERING_RESUMING = 4;
 // VkAttachmentLoadOp, VkAttachmentStoreOp
 const LOAD_OP_LOAD = 0, STORE_OP_STORE = 0;
+const READ_ONLY_LAYOUTS = new Set([4, 5, 1000314000]);
+const depth_read_only = layout => READ_ONLY_LAYOUTS.has(layout) || layout === 1000117000 || layout === 1000241001;
+const stencil_read_only = layout => READ_ONLY_LAYOUTS.has(layout) || layout === 1000117001 || layout === 1000241003;
 
 /**
  * vkCmdBeginRendering: a render pass of the views it names (as begin_subpass's)
@@ -452,6 +491,7 @@ function begin_rendering(vk, ctx, info, p)
         const resolve = resolve_of(d) || resolve_of(st);
         depth = { view: v.rid, load: d && !resuming ? d.loadOp : LOAD_OP_LOAD, store: d ? d.storeOp : STORE_OP_STORE,
             stencil_load: st && !resuming ? st.loadOp : LOAD_OP_LOAD, stencil_store: st ? st.storeOp : STORE_OP_STORE,
+            depth_read_only: !d || depth_read_only(d.imageLayout), stencil_read_only: !st || stencil_read_only(st.imageLayout),
             clear_depth: d ? new Float32Array(new Uint32Array([bits(d.clearValue)[0]]).buffer)[0] : 1,
             clear_stencil: st ? bits(st.clearValue)[1] : 0, format: v.format,
             resolve, resolve_depth: !!resolve_of(d), resolve_stencil: !!resolve_of(st) };
@@ -459,7 +499,8 @@ function begin_rendering(vk, ctx, info, p)
     const area = info.renderArea;
     const width = size ? size.width : area.offset.x + area.extent.width, height = size ? size.height : area.offset.y + area.extent.height;
     const occlusion = p.occlusion ? p.occlusion.rid : 0;
-    vk.vx.command(VX.BEGIN_PASS, [], new TextEncoder().encode(JSON.stringify({ colors, depth, width, height, occlusion })));
+    vk.vx.command(VX.BEGIN_PASS, [], new TextEncoder().encode(JSON.stringify({ colors, depth, width, height, occlusion,
+        precise_occlusion: p.precise_occlusion || undefined, view_mask: info.viewMask })));
 }
 
 function begin_subpass(vk, ctx, p)
@@ -467,18 +508,22 @@ function begin_subpass(vk, ctx, p)
     const sub = p.pass.subpasses[p.subpass];
     if(!sub) return;
     const fb = p.framebuffer;
-    const view = i => { const v = ctx.objects.get(fb.attachments[i]); return v ? v.rid : 0; };
+    const view_mask = sub.view_mask;
+    p.view_mask = view_mask;
+    const view = i => { const v = ctx.objects.get(p.attachments[i]); return v ? v.rid : 0; };
     const clear = i => {
         const c = p.clears[i];
         const bits = c && c.color ? Array.from(c.color.uint32 || c.color.int32 || [0, 0, 0, 0], x => x >>> 0) : [0, 0, 0, 0];
         return bits;
     };
-    const load = (i, op) => p.used.has(i) ? 0 : op;
+    const load = (i, op) => !view_mask && p.used.has(i) ? 0 : op;
+    const prior_views = i => p.used_views?.get(i) || 0;
     const colors = sub.colors.map((r, k) => {
         if(!r || r.attachment === REMAINING) return null;
         const a = p.pass.attachments[r.attachment];
         const resolve = sub.resolves && sub.resolves[k] && sub.resolves[k].attachment !== REMAINING ? view(sub.resolves[k].attachment) : 0;
-        return { view: view(r.attachment), load: load(r.attachment, a.load), store: a.store, clear: clear(r.attachment), resolve, format: a.format };
+        return { view: view(r.attachment), load: load(r.attachment, a.load), store: a.store, clear: clear(r.attachment), resolve,
+            format: a.format, prior_views: prior_views(r.attachment) };
     });
     let depth = null;
     if(sub.depth && sub.depth.attachment !== REMAINING)
@@ -487,20 +532,29 @@ function begin_subpass(vk, ctx, p)
         const bits = clear(i);
         const r = sub.depth_resolve && sub.depth_resolve.attachment !== REMAINING ? sub.depth_resolve : null;
         depth = { view: view(i), load: load(i, a.load), store: a.store, stencil_load: load(i, a.stencil_load), stencil_store: a.stencil_store,
+            depth_read_only: depth_read_only(sub.depth.layout), stencil_read_only: stencil_read_only(sub.depth.stencil_layout ?? sub.depth.layout),
             clear_depth: new Float32Array(new Uint32Array([bits[0]]).buffer)[0], clear_stencil: bits[1], format: a.format,
-            resolve: r ? view(r.attachment) : 0, resolve_depth: !!(r && r.depth), resolve_stencil: !!(r && r.stencil) };
+            resolve: r ? view(r.attachment) : 0, resolve_depth: !!(r && r.depth), resolve_stencil: !!(r && r.stencil), prior_views: prior_views(i) };
     }
-    for(const r of sub.colors.concat([sub.depth], sub.resolves || [])) if(r && r.attachment !== REMAINING) p.used.add(r.attachment);
+    if(view_mask && !p.used_views) p.used_views = new Map();
+    for(const r of sub.colors.concat([sub.depth], sub.resolves || []))
+    {
+        if(!r || r.attachment === REMAINING) continue;
+        if(view_mask) p.used_views.set(r.attachment, prior_views(r.attachment) | view_mask);
+        else p.used.add(r.attachment);
+    }
     const occlusion = p.occlusion ? p.occlusion.rid : 0;
-    vk.vx.command(VX.BEGIN_PASS, [], new TextEncoder().encode(JSON.stringify({ colors, depth, width: fb.width, height: fb.height, occlusion })));
+    vk.vx.command(VX.BEGIN_PASS, [], new TextEncoder().encode(JSON.stringify({ colors, depth, width: fb.width, height: fb.height, occlusion,
+        precise_occlusion: p.precise_occlusion || undefined, view_mask })));
 }
 
 /**
  * SET_BIND_GROUP of a descriptor set: its descriptors resolved to the
  * renderer's objects; dynamic offsets from `dynamic` in binding order.
- * Return the resolved ranges that storage buffers may write.
+ * Return the resolved ranges that storage buffers may write and record
+ * addressable bindings when the caller supplies the extra list.
  */
-function bind_set(vk, ctx, bind_point, group, set, dynamic)
+function bind_set(vk, ctx, bind_point, group, set, dynamic, inline_uniforms, address_bindings)
 {
     const words = [], storage = [];
     const keys = [...set.descriptors.keys()].sort((p, q) => p - q);
@@ -510,15 +564,35 @@ function bind_set(vk, ctx, bind_point, group, set, dynamic)
         const d = set.descriptors.get(key);
         const binding = Math.floor(key / 1024), element = key % 1024;
         let rid = 0, sampler = 0, offset = 0, size = 0;
+        if(d.type === DESCRIPTOR_INLINE_UNIFORM_BLOCK)
+        {
+            rid = inline_uniforms.get(d);
+            if(!rid)
+            {
+                rid = vk.new_rid();
+                inline_uniforms.set(d, rid);
+                vk.vx.command(VX.MEMORY_CREATE, [rid, d.bytes.length, 0], d.bytes);
+            }
+            words.push(binding, 0, UNIFORM_BUFFER, rid, 0, 0, 0, d.bytes.length);
+            continue;
+        }
         if(d.type === UNIFORM_BUFFER || d.type === STORAGE_BUFFER || d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC)
         {
             const extra = d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC ? dynamic[d_index++] || 0 : 0;
             const buffer = ctx.objects.get(d.buffer);
+            if(d.buffer === 0)
+            {
+                // Preserve an explicit null update; an unwritten binding is distinct.
+                words.push(binding, element, d.type, 0, 0, 0, 0, 0);
+                continue;
+            }
             if(!buffer || !buffer.memory) continue;
             rid = buffer.memory.rid;
             offset = buffer.offset + d.offset + extra;
             size = range_size(buffer, d.offset, d.range);
             if(d.type === STORAGE_BUFFER || d.type === STORAGE_BUFFER_DYNAMIC) storage.push([buffer.memory, offset, size]);
+            if(address_bindings && buffer.memory.address_device)
+                address_bindings.push({ binding, element, type: d.type, memory: buffer.memory, offset, size });
         }
         else
         {
@@ -559,9 +633,11 @@ export function translate(vk, ctx, commands, state)
     };
     /** a query the submission touches: its result comes back before the fence */
     const touch = (pool, query) => {
+        query_state(pool);
         let set = state.queries.get(pool);
-        if(!set) state.queries.set(pool, set = new Set());
-        set.add(query);
+        if(!set) state.queries.set(pool, set = new Map());
+        pool.submitted[query] = 1;
+        set.set(query, pool.generation[query]);
     };
     for(let index = 0; index < commands.length; index++)
     {
@@ -575,8 +651,15 @@ export function translate(vk, ctx, commands, state)
                 const info = a.pRenderPassBegin;
                 const pass = ctx.objects.get(info.renderPass), framebuffer = ctx.objects.get(info.framebuffer);
                 if(!pass || !framebuffer) break;
-                cb.pass = { pass, framebuffer, subpass: 0, clears: info.pClearValues || [], used: new Set(),
-                    occlusion: occlusion_pool(ctx, commands, index + 1) };
+                let attachments = framebuffer.attachments;
+                if(framebuffer.imageless)
+                {
+                    let views = info.pNext;
+                    while(views && views.sType !== 1000108003) views = views.pNext;
+                    attachments = views?.pAttachments || [];
+                }
+                cb.pass = { pass, framebuffer, attachments, subpass: 0, clears: info.pClearValues || [], used: new Set() };
+                scan_occlusion(ctx, commands, index + 1, state.precise_occlusion, cb.pass);
                 begin_subpass(vk, ctx, cb.pass);
                 break;
             }
@@ -598,7 +681,8 @@ export function translate(vk, ctx, commands, state)
             {
                 const info = a.pRenderingInfo;
                 if(!info) break;
-                cb.pass = { dynamic: true, occlusion: occlusion_pool(ctx, commands, index + 1) };
+                cb.pass = { dynamic: true, view_mask: info.viewMask };
+                scan_occlusion(ctx, commands, index + 1, state.precise_occlusion, cb.pass);
                 begin_rendering(vk, ctx, info, cb.pass);
                 break;
             }
@@ -622,7 +706,7 @@ export function translate(vk, ctx, commands, state)
                 const pipeline = ctx.objects.get(a.pipeline);
                 if(pipeline)
                 {
-                    if(pipeline.bind_point === 1) cb.address_device = pipeline.address_device;
+                    if(pipeline.bind_point === 1) cb.address_pipeline = pipeline.address_device ? pipeline : null;
                     vx.command(VX.BIND_PIPELINE, [pipeline.rid]);
                 }
                 break;
@@ -637,22 +721,27 @@ export function translate(vk, ctx, commands, state)
                     const count = [...set.descriptors.values()].filter(d => d.type === UNIFORM_BUFFER_DYNAMIC || d.type === STORAGE_BUFFER_DYNAMIC).length;
                     const mine = dynamic.slice(0, count);
                     dynamic = dynamic.slice(count);
-                    const storage = bind_set(vk, ctx, point, a.firstSet + k, set, mine);
-                    cb.sets[point].set(a.firstSet + k, storage);
-                    if(vk.experimental_address && point === 1)
+                    const group = a.firstSet + k;
+                    const address_bindings = vk.experimental_address && point === 1 ? [] : null;
+                    const storage = bind_set(vk, ctx, point, group, set, mine, state.inline_uniforms, address_bindings);
+                    cb.sets[point].set(group, storage);
+                    if(address_bindings)
                     {
                         if(!cb.address_sets) cb.address_sets = new Map();
-                        cb.address_sets.set(a.firstSet + k, set);
+                        cb.address_sets.set(group, address_bindings);
                     }
                 });
                 break;
             }
             case "vkCmdBindVertexBuffers":
+            case "vkCmdBindVertexBuffers2":
                 (a.pBuffers || []).forEach((id, i) => {
                     const place = at(ctx, id, a.pOffsets[i]);
                     if(!place) return;
-                    const size = place[2].size - a.pOffsets[i];
-                    vx.command(VX.SET_VERTEX_BUFFER, [a.firstBinding + i, place[0].rid, lo(place[1]), hi(place[1]), lo(size), hi(size)]);
+                    const size = range_size(place[2], a.pOffsets[i], a.pSizes ? a.pSizes[i] : 2 ** 64);
+                    const words = [a.firstBinding + i, place[0].rid, lo(place[1]), hi(place[1]), lo(size), hi(size)];
+                    if(a.pStrides) words.push(a.pStrides[i]);
+                    vx.command(VX.SET_VERTEX_BUFFER, words);
                 });
                 break;
             case "vkCmdBindIndexBuffer":
@@ -667,13 +756,17 @@ export function translate(vk, ctx, commands, state)
                 if(a.pValues) vx.command(VX.SET_PUSH_CONSTANTS, [a.offset, a.size], a.pValues);
                 break;
             case "vkCmdSetViewport":
+            case "vkCmdSetViewportWithCount":
             {
+                if(a.firstViewport) break; // The single-view dynamic state uses slot zero.
                 const v = (a.pViewports || [])[0];
                 if(v) vx.command(VX.SET_VIEWPORT, [v.x, v.y, v.width, v.height, v.minDepth, v.maxDepth].map(f32_bits));
                 break;
             }
             case "vkCmdSetScissor":
+            case "vkCmdSetScissorWithCount":
             {
+                if(a.firstScissor) break; // The single-view dynamic state uses slot zero.
                 const r = (a.pScissors || [])[0];
                 if(r) vx.command(VX.SET_SCISSOR, [r.offset.x >>> 0, r.offset.y >>> 0, r.extent.width, r.extent.height]);
                 break;
@@ -692,6 +785,12 @@ export function translate(vk, ctx, commands, state)
                 break;
             case "vkCmdSetDepthBias":
                 vx.command(VX.SET_DEPTH_BIAS, [a.depthBiasConstantFactor, a.depthBiasClamp, a.depthBiasSlopeFactor].map(f32_bits));
+                break;
+            case "vkCmdSetStencilOp":
+                vx.command(VX.SET_DYNAMIC_STATE, [1000267011, a.faceMask, a.failOp, a.passOp, a.depthFailOp, a.compareOp]);
+                break;
+            case "vkCmdSetDepthBoundsTestEnable":
+                if(a.depthBoundsTestEnable) vk.warn_once(name, name + " enables unsupported depth bounds tests");
                 break;
             case "vkCmdSetLineWidth":
             case "vkCmdSetDepthBounds":
@@ -717,13 +816,13 @@ export function translate(vk, ctx, commands, state)
                 break;
             }
             case "vkCmdDispatch":
-                if(cb.address_device) bind_address_space(vk, ctx, cb.address_device, cb, write);
+                if(cb.address_pipeline) bind_address_space(vk, ctx, cb.address_pipeline, cb, write);
                 storage_writes(1);
                 vx.command(VX.DISPATCH, [a.groupCountX, a.groupCountY, a.groupCountZ]);
                 break;
             case "vkCmdDispatchIndirect":
             {
-                if(cb.address_device) bind_address_space(vk, ctx, cb.address_device, cb, write);
+                if(cb.address_pipeline) bind_address_space(vk, ctx, cb.address_pipeline, cb, write);
                 const place = at(ctx, a.buffer, a.offset);
                 if(!place) break;
                 storage_writes(1);
@@ -872,13 +971,14 @@ export function translate(vk, ctx, commands, state)
             case "vkCmdResetEvent2":
             {
                 const event = ctx.objects.get(a.event), set = name.startsWith("vkCmdSet");
+                if(set && !cb.pass) vx.command(VX.COMPUTE_BARRIER, []);
                 if(event) state.after.push(() => { event.set = set; });
                 break;
             }
             case "vkCmdResetQueryPool":
             {
                 const pool = ctx.objects.get(a.queryPool);
-                if(pool) pool.available.fill(0, a.firstQuery, a.firstQuery + a.queryCount);
+                if(pool) reset_queries(pool, a.firstQuery, a.queryCount);
                 break;
             }
             case "vkCmdBeginQuery":
@@ -893,16 +993,20 @@ export function translate(vk, ctx, commands, state)
                 }
                 // (transform feedback's: VX counts the primitives of the draws that capture)
                 else if(pool.query_type === QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM) vx.command(VX.BEGIN_QUERY, [pool.rid, a.query]);
-                touch(pool, a.query);
                 break;
             }
             case "vkCmdEndQuery":
             case "vkCmdEndQueryIndexedEXT":
             {
                 const pool = ctx.objects.get(a.queryPool);
-                if(pool && pool.query_type === QUERY_TYPE_OCCLUSION && cb.pass && cb.pass.occlusion === pool)
+                if(!pool) break;
+                const occlusion = pool.query_type === QUERY_TYPE_OCCLUSION;
+                const query_count = occlusion ? view_query_count(cb.pass) : 1;
+                if(occlusion && cb.pass?.occlusion === pool || pool.query_type === QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM)
                     vx.command(VX.END_QUERY, [pool.rid, a.query, pool.memory.rid]);
-                if(pool && pool.query_type === QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM) vx.command(VX.END_QUERY, [pool.rid, a.query, pool.memory.rid]);
+                else if(occlusion && !cb.pass)
+                    vx.command(VX.FILL_BUFFER, [pool.memory.rid, a.query * 8, 0, query_count * 8, 0, 0]);
+                for(let query = a.query; query < a.query + query_count; query++) touch(pool, query);
                 break;
             }
             // Transform feedback (VK_EXT_transform_feedback): the bytes a
@@ -943,39 +1047,57 @@ export function translate(vk, ctx, commands, state)
                 // (WebGPU has no timestamps in encoders: the time the batch is made, in ns)
                 const pool = ctx.objects.get(a.queryPool);
                 if(!pool) break;
-                const ns = Math.floor(vk.clock() * 1e6), bytes = new Uint8Array(8), view = new DataView(bytes.buffer);
-                view.setUint32(0, lo(ns), true);
-                view.setUint32(4, hi(ns), true);
-                vx.command(VX.UPDATE_BUFFER, [pool.memory.rid, a.query * 8, 0, 8], bytes);
-                touch(pool, a.query);
+                const query_count = view_query_count(cb.pass);
+                const ns = Math.floor(vk.clock() * 1e6), bytes = new Uint8Array(8 * query_count), view = new DataView(bytes.buffer);
+                for(let i = 0; i < query_count; i++)
+                {
+                    view.setUint32(i * 8, lo(ns), true);
+                    view.setUint32(i * 8 + 4, hi(ns), true);
+                    touch(pool, a.query + i);
+                }
+                vx.command(VX.UPDATE_BUFFER, [pool.memory.rid, a.query * 8, 0, bytes.length], bytes);
                 break;
             }
             case "vkCmdCopyQueryPoolResults":
             {
                 const pool = ctx.objects.get(a.queryPool), dst = at(ctx, a.dstBuffer, a.dstOffset);
                 if(!pool || !dst || !a.queryCount) break;
+                query_state(pool);
+                const available = new Uint32Array(Math.ceil(a.queryCount / 32));
+                for(let i = 0; i < a.queryCount; i++)
+                    if(pool.submitted[a.firstQuery + i]) available[i >>> 5] |= 1 << (i & 31);
                 vx.command(VX.COPY_QUERY_RESULTS, [pool.memory.rid, a.firstQuery, a.queryCount, dst[0].rid, lo(dst[1]), hi(dst[1]), a.stride, a.flags,
-                    pool.values]);
+                    pool.values], new Uint8Array(available.buffer));
                 const size = (a.flags & QUERY_RESULT_64 ? 8 : 4) * (pool.values + (a.flags & QUERY_RESULT_WITH_AVAILABILITY ? 1 : 0));
                 write(dst[0], dst[1], a.stride * (a.queryCount - 1) + size);
                 break;
             }
-            // The queue executes in order. Retain layout changes for host copies.
+            // WebGPU orders render/compute passes and copies on the same
+            // queue. End an open compute pass at an execution dependency.
+            // Event waits are for an earlier device signal on this queue or
+            // a host signal made before submit. Apply image transitions here.
             case "vkCmdPipelineBarrier":
             case "vkCmdWaitEvents":
+                if(!cb.pass) vx.command(VX.COMPUTE_BARRIER, []);
                 for(const barrier of a.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
                 break;
             case "vkCmdPipelineBarrier2":
+                if(!cb.pass) vx.command(VX.COMPUTE_BARRIER, []);
                 for(const barrier of a.pDependencyInfo?.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
                 break;
             case "vkCmdWaitEvents2":
+                if(!cb.pass) vx.command(VX.COMPUTE_BARRIER, []);
                 for(const info of a.pDependencyInfos || [])
                 {
                     for(const barrier of info.pImageMemoryBarriers || []) track_host_copy_layout(ctx, barrier);
                 }
                 break;
             default:
-                vk.warn_once(name, name + " is not done yet");
+            {
+                const dynamic = DYNAMIC_STATE[name];
+                if(dynamic) vx.command(VX.SET_DYNAMIC_STATE, [dynamic[0], a[dynamic[1]]]);
+                else vk.warn_once(name, name + " is not done yet");
+            }
         }
     }
 }

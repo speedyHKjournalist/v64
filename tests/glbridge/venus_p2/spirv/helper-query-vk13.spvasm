@@ -1,0 +1,79 @@
+; Assemble and validate with --target-env vulkan1.3 (SPIR-V 1.6).
+OpCapability Shader
+OpCapability DerivativeControl
+OpCapability DemoteToHelperInvocation
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %coord %helper %color %counters
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %coord BuiltIn FragCoord
+OpDecorate %helper BuiltIn HelperInvocation
+OpDecorate %color Location 0
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpDecorate %counters DescriptorSet 0
+OpDecorate %counters Binding 0
+%math = OpTypeFloat 32
+%v4 = OpTypeVector %math 4
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%in_v4 = OpTypePointer Input %v4
+%in_bool = OpTypePointer Input %bool
+%out_v4 = OpTypePointer Output %v4
+%block = OpTypeStruct %u32 %u32
+%ssbo = OpTypePointer StorageBuffer %block
+%ssbo_word = OpTypePointer StorageBuffer %u32
+%coord = OpVariable %in_v4 Input
+%helper = OpVariable %in_bool Input
+%color = OpVariable %out_v4 Output
+%counters = OpVariable %ssbo StorageBuffer
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%fzero = OpConstant %math 0
+%fone = OpConstant %math 1
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%initial = OpLoad %bool %helper Volatile
+%live = OpLogicalNot %bool %initial
+OpSelectionMerge %before_merge None
+OpBranchConditional %live %before %before_merge
+%before = OpLabel
+%before_ptr = OpAccessChain %ssbo_word %counters %zero
+%before_count = OpAtomicIAdd %u32 %before_ptr %one %zero %one
+OpBranch %before_merge
+%before_merge = OpLabel
+%pos = OpLoad %v4 %coord
+%x = OpCompositeExtract %math %pos 0
+%left = OpFOrdLessThan %bool %x %fone
+%will_demote = OpLogicalAnd %bool %live %left
+OpSelectionMerge %demote_merge None
+OpBranchConditional %will_demote %demote %demote_merge
+%demote = OpLabel
+OpDemoteToHelperInvocation
+OpBranch %demote_merge
+%demote_merge = OpLabel
+%current = OpLoad %bool %helper Volatile
+%still_live = OpLogicalNot %bool %current
+OpSelectionMerge %after_merge None
+OpBranchConditional %still_live %after %after_merge
+%after = OpLabel
+%after_ptr = OpAccessChain %ssbo_word %counters %one
+%after_count = OpAtomicIAdd %u32 %after_ptr %one %zero %one
+OpBranch %after_merge
+%after_merge = OpLabel
+%initial_value = OpSelect %math %initial %fone %fzero
+%current_value = OpSelect %math %current %fone %fzero
+%initial_dx = OpDPdxFine %math %initial_value
+%current_dx = OpDPdxFine %math %current_value
+%initial_negative = OpFNegate %math %initial_dx
+%current_negative = OpFNegate %math %current_dx
+%initial_gt = OpFOrdGreaterThan %bool %initial_dx %fzero
+%current_gt = OpFOrdGreaterThan %bool %current_dx %fzero
+%initial_abs = OpSelect %math %initial_gt %initial_dx %initial_negative
+%current_abs = OpSelect %math %current_gt %current_dx %current_negative
+%out = OpCompositeConstruct %v4 %initial_abs %current_abs %current_value %fone
+OpStore %color %out
+OpReturn
+OpFunctionEnd

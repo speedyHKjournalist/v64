@@ -11,8 +11,9 @@
 // (tools/venus_protocol_runtime.js, copied into venus_protocol.js)
 //
 // Venus's encoding: little endian, everything a multiple of 4 bytes; 64-bit
-// values (sizes, handles, VkDeviceSize, 64-bit flags) are numbers here, exact
-// below 2**53, except a ring's id (ring_id); arrays, strings and pointers
+// values such as sizes and handles are numbers here. Timeline values and
+// synchronization2 masks above the safe integer range are BigInts; a
+// ring's id uses a string. Arrays, strings and pointers
 // start with a 64-bit count (1 or 0 for a pointer to one value).
 
 const MAX_COUNT = 1 << 24;
@@ -52,6 +53,12 @@ VenusReader.prototype.u64 = function()
 {
     const at = this.take(8);
     return this.view.getUint32(at, true) + this.view.getUint32(at + 4, true) * 0x100000000;
+};
+VenusReader.prototype.u64_exact = function()
+{
+    const at = this.take(8);
+    const high = this.view.getUint32(at + 4, true);
+    return high < 0x200000 ? this.view.getUint32(at, true) + high * 0x100000000 : this.view.getBigUint64(at, true);
 };
 VenusReader.prototype.i64 = function()
 {
@@ -119,6 +126,12 @@ VenusReader.prototype.u64s = function(n)
     for(let i = 0; i < n; i++) out[i] = this.u64();
     return out;
 };
+VenusReader.prototype.u64_exacts = function(n)
+{
+    const out = new Array(n);
+    for(let i = 0; i < n; i++) out[i] = this.u64_exact();
+    return out;
+};
 
 /**
  * A pNext chain, as objects linked by pNext
@@ -177,6 +190,11 @@ VenusWriter.prototype.f64 = function(v) { const at = this.room(8); this.view.set
 VenusWriter.prototype.u64 = function(v)
 {
     const at = this.room(8);
+    if(typeof v === "bigint")
+    {
+        this.view.setBigUint64(at, v, true);
+        return;
+    }
     v = v || 0;
     // (~0ULL, VK_WHOLE_SIZE: 2**64 as a number)
     if(v >= 2 ** 64)
@@ -579,6 +597,127 @@ export const COMMANDS = {
     343: ["vkGetPhysicalDeviceDescriptorSizeEXT", d_vkGetPhysicalDeviceDescriptorSizeEXT, e_vkGetPhysicalDeviceDescriptorSizeEXT_reply],
     344: ["vkRegisterCustomBorderColorEXT", d_vkRegisterCustomBorderColorEXT, e_vkRegisterCustomBorderColorEXT_reply],
     345: ["vkUnregisterCustomBorderColorEXT", d_vkUnregisterCustomBorderColorEXT, e_vkUnregisterCustomBorderColorEXT_reply],
+};
+
+/** VkDeviceCreateInfo feature payload fields by sType (VkPhysicalDeviceFeatures2 is nested). */
+export const DEVICE_FEATURE_FIELDS = {
+    1000295000: ["privateData"],
+    1000120000: ["variablePointersStorageBuffer","variablePointers"],
+    1000053001: ["multiview","multiviewGeometryShader","multiviewTessellationShader"],
+    1000083000: ["storageBuffer16BitAccess","uniformAndStorageBuffer16BitAccess","storagePushConstant16","storageInputOutput16"],
+    1000175000: ["shaderSubgroupExtendedTypes"],
+    1000156004: ["samplerYcbcrConversion"],
+    1000145001: ["protectedMemory"],
+    1000148000: ["advancedBlendCoherentOperations"],
+    1000392000: ["multiDraw"],
+    1000138000: ["inlineUniformBlock","descriptorBindingInlineUniformBlockUpdateAfterBind"],
+    1000413000: ["maintenance4"],
+    1000470000: ["maintenance5"],
+    1000545000: ["maintenance6"],
+    1000562000: ["maintenance7"],
+    1000063000: ["shaderDrawParameters"],
+    1000082000: ["shaderFloat16","shaderInt8"],
+    1000261000: ["hostQueryReset"],
+    1000388000: ["globalPriorityQuery"],
+    1000161001: ["shaderInputAttachmentArrayDynamicIndexing","shaderUniformTexelBufferArrayDynamicIndexing","shaderStorageTexelBufferArrayDynamicIndexing","shaderUniformBufferArrayNonUniformIndexing","shaderSampledImageArrayNonUniformIndexing","shaderStorageBufferArrayNonUniformIndexing","shaderStorageImageArrayNonUniformIndexing","shaderInputAttachmentArrayNonUniformIndexing","shaderUniformTexelBufferArrayNonUniformIndexing","shaderStorageTexelBufferArrayNonUniformIndexing","descriptorBindingUniformBufferUpdateAfterBind","descriptorBindingSampledImageUpdateAfterBind","descriptorBindingStorageImageUpdateAfterBind","descriptorBindingStorageBufferUpdateAfterBind","descriptorBindingUniformTexelBufferUpdateAfterBind","descriptorBindingStorageTexelBufferUpdateAfterBind","descriptorBindingUpdateUnusedWhilePending","descriptorBindingPartiallyBound","descriptorBindingVariableDescriptorCount","runtimeDescriptorArray"],
+    1000207000: ["timelineSemaphore"],
+    1000177000: ["storageBuffer8BitAccess","uniformAndStorageBuffer8BitAccess","storagePushConstant8"],
+    1000081001: ["conditionalRendering","inheritedConditionalRendering"],
+    1000211000: ["vulkanMemoryModel","vulkanMemoryModelDeviceScope","vulkanMemoryModelAvailabilityVisibilityChains"],
+    1000180000: ["shaderBufferInt64Atomics","shaderSharedInt64Atomics"],
+    1000260000: ["shaderBufferFloat32Atomics","shaderBufferFloat32AtomicAdd","shaderBufferFloat64Atomics","shaderBufferFloat64AtomicAdd","shaderSharedFloat32Atomics","shaderSharedFloat32AtomicAdd","shaderSharedFloat64Atomics","shaderSharedFloat64AtomicAdd","shaderImageFloat32Atomics","shaderImageFloat32AtomicAdd","sparseImageFloat32Atomics","sparseImageFloat32AtomicAdd"],
+    1000273000: ["shaderBufferFloat16Atomics","shaderBufferFloat16AtomicAdd","shaderBufferFloat16AtomicMinMax","shaderBufferFloat32AtomicMinMax","shaderBufferFloat64AtomicMinMax","shaderSharedFloat16Atomics","shaderSharedFloat16AtomicAdd","shaderSharedFloat16AtomicMinMax","shaderSharedFloat32AtomicMinMax","shaderSharedFloat64AtomicMinMax","shaderImageFloat32AtomicMinMax","sparseImageFloat32AtomicMinMax"],
+    1000190002: ["vertexAttributeInstanceRateDivisor","vertexAttributeInstanceRateZeroDivisor"],
+    1000028000: ["transformFeedback","geometryStreams"],
+    1000201000: ["computeDerivativeGroupQuads","computeDerivativeGroupLinear"],
+    1000203000: ["fragmentShaderBarycentric"],
+    1000328000: ["taskShader","meshShader","multiviewMeshShader","primitiveFragmentShadingRateMeshShader","meshShaderQueries"],
+    1000150013: ["accelerationStructure","accelerationStructureCaptureReplay","accelerationStructureIndirectBuild","accelerationStructureHostCommands","descriptorBindingAccelerationStructureUpdateAfterBind"],
+    1000347000: ["rayTracingPipeline","rayTracingPipelineShaderGroupHandleCaptureReplay","rayTracingPipelineShaderGroupHandleCaptureReplayMixed","rayTracingPipelineTraceRaysIndirect","rayTraversalPrimitiveCulling"],
+    1000348013: ["rayQuery"],
+    1000386000: ["rayTracingMaintenance1","rayTracingPipelineTraceRaysIndirect2"],
+    1000221000: ["scalarBlockLayout"],
+    1000253000: ["uniformBufferStandardLayout"],
+    1000102000: ["depthClipEnable"],
+    1000257000: ["bufferDeviceAddress","bufferDeviceAddressCaptureReplay","bufferDeviceAddressMultiDevice"],
+    1000244000: ["bufferDeviceAddress","bufferDeviceAddressCaptureReplay","bufferDeviceAddressMultiDevice"],
+    1000108000: ["imagelessFramebuffer"],
+    1000066000: ["textureCompressionASTC_HDR"],
+    1000252000: ["ycbcrImageArrays"],
+    1000181000: ["shaderSubgroupClock","shaderDeviceClock"],
+    1000265000: ["indexTypeUint8"],
+    1000251000: ["fragmentShaderSampleInterlock","fragmentShaderPixelInterlock","fragmentShaderShadingRateInterlock"],
+    1000241000: ["separateDepthStencilLayouts"],
+    1000356000: ["primitiveTopologyListRestart","primitiveTopologyPatchListRestart"],
+    1000276000: ["shaderDemoteToHelperInvocation"],
+    1000281000: ["texelBufferAlignment"],
+    1000225002: ["subgroupSizeControl","computeFullSubgroups"],
+    1000259000: ["rectangularLines","bresenhamLines","smoothLines","stippledRectangularLines","stippledBresenhamLines","stippledSmoothLines"],
+    1000297000: ["pipelineCreationCacheControl"],
+    49: ["storageBuffer16BitAccess","uniformAndStorageBuffer16BitAccess","storagePushConstant16","storageInputOutput16","multiview","multiviewGeometryShader","multiviewTessellationShader","variablePointersStorageBuffer","variablePointers","protectedMemory","samplerYcbcrConversion","shaderDrawParameters"],
+    51: ["samplerMirrorClampToEdge","drawIndirectCount","storageBuffer8BitAccess","uniformAndStorageBuffer8BitAccess","storagePushConstant8","shaderBufferInt64Atomics","shaderSharedInt64Atomics","shaderFloat16","shaderInt8","descriptorIndexing","shaderInputAttachmentArrayDynamicIndexing","shaderUniformTexelBufferArrayDynamicIndexing","shaderStorageTexelBufferArrayDynamicIndexing","shaderUniformBufferArrayNonUniformIndexing","shaderSampledImageArrayNonUniformIndexing","shaderStorageBufferArrayNonUniformIndexing","shaderStorageImageArrayNonUniformIndexing","shaderInputAttachmentArrayNonUniformIndexing","shaderUniformTexelBufferArrayNonUniformIndexing","shaderStorageTexelBufferArrayNonUniformIndexing","descriptorBindingUniformBufferUpdateAfterBind","descriptorBindingSampledImageUpdateAfterBind","descriptorBindingStorageImageUpdateAfterBind","descriptorBindingStorageBufferUpdateAfterBind","descriptorBindingUniformTexelBufferUpdateAfterBind","descriptorBindingStorageTexelBufferUpdateAfterBind","descriptorBindingUpdateUnusedWhilePending","descriptorBindingPartiallyBound","descriptorBindingVariableDescriptorCount","runtimeDescriptorArray","samplerFilterMinmax","scalarBlockLayout","imagelessFramebuffer","uniformBufferStandardLayout","shaderSubgroupExtendedTypes","separateDepthStencilLayouts","hostQueryReset","timelineSemaphore","bufferDeviceAddress","bufferDeviceAddressCaptureReplay","bufferDeviceAddressMultiDevice","vulkanMemoryModel","vulkanMemoryModelDeviceScope","vulkanMemoryModelAvailabilityVisibilityChains","shaderOutputViewportIndex","shaderOutputLayer","subgroupBroadcastDynamicId"],
+    53: ["robustImageAccess","inlineUniformBlock","descriptorBindingInlineUniformBlockUpdateAfterBind","pipelineCreationCacheControl","privateData","shaderDemoteToHelperInvocation","shaderTerminateInvocation","subgroupSizeControl","computeFullSubgroups","synchronization2","textureCompressionASTC_HDR","shaderZeroInitializeWorkgroupMemory","dynamicRendering","shaderIntegerDotProduct","maintenance4"],
+    55: ["globalPriorityQuery","shaderSubgroupRotate","shaderSubgroupRotateClustered","shaderFloatControls2","shaderExpectAssume","rectangularLines","bresenhamLines","smoothLines","stippledRectangularLines","stippledBresenhamLines","stippledSmoothLines","vertexAttributeInstanceRateDivisor","vertexAttributeInstanceRateZeroDivisor","indexTypeUint8","dynamicRenderingLocalRead","maintenance5","maintenance6","pipelineProtectedAccess","pipelineRobustness","hostImageCopy","pushDescriptor"],
+    1000287002: ["customBorderColors","customBorderColorWithoutFormat"],
+    1000411000: ["borderColorSwizzle","borderColorSwizzleFromImage"],
+    1000267000: ["extendedDynamicState"],
+    1000377000: ["extendedDynamicState2","extendedDynamicState2LogicOp","extendedDynamicState2PatchControlPoints"],
+    1000455000: ["extendedDynamicState3TessellationDomainOrigin","extendedDynamicState3DepthClampEnable","extendedDynamicState3PolygonMode","extendedDynamicState3RasterizationSamples","extendedDynamicState3SampleMask","extendedDynamicState3AlphaToCoverageEnable","extendedDynamicState3AlphaToOneEnable","extendedDynamicState3LogicOpEnable","extendedDynamicState3ColorBlendEnable","extendedDynamicState3ColorBlendEquation","extendedDynamicState3ColorWriteMask","extendedDynamicState3RasterizationStream","extendedDynamicState3ConservativeRasterizationMode","extendedDynamicState3ExtraPrimitiveOverestimationSize","extendedDynamicState3DepthClipEnable","extendedDynamicState3SampleLocationsEnable","extendedDynamicState3ColorBlendAdvanced","extendedDynamicState3ProvokingVertexMode","extendedDynamicState3LineRasterizationMode","extendedDynamicState3LineStippleEnable","extendedDynamicState3DepthClipNegativeOneToOne","extendedDynamicState3ViewportWScalingEnable","extendedDynamicState3ViewportSwizzle","extendedDynamicState3CoverageToColorEnable","extendedDynamicState3CoverageToColorLocation","extendedDynamicState3CoverageModulationMode","extendedDynamicState3CoverageModulationTableEnable","extendedDynamicState3CoverageModulationTable","extendedDynamicState3CoverageReductionMode","extendedDynamicState3RepresentativeFragmentTestEnable","extendedDynamicState3ShadingRateImageEnable"],
+    1000325000: ["shaderZeroInitializeWorkgroupMemory"],
+    1000323000: ["shaderSubgroupUniformControlFlow"],
+    1000286000: ["robustBufferAccess2","robustImageAccess2","nullDescriptor"],
+    1000335000: ["robustImageAccess"],
+    1000336000: ["workgroupMemoryExplicitLayout","workgroupMemoryExplicitLayoutScalarBlockLayout","workgroupMemoryExplicitLayout8BitAccess","workgroupMemoryExplicitLayout16BitAccess"],
+    1000340000: ["formatA4R4G4B4","formatA4B4G4R4"],
+    1000234000: ["shaderImageInt64Atomics","sparseImageInt64Atomics"],
+    1000226003: ["pipelineFragmentShadingRate","primitiveFragmentShadingRate","attachmentFragmentShadingRate"],
+    1000215000: ["shaderTerminateInvocation"],
+    1000393000: ["image2DViewOf3D","sampler2DViewOf3D"],
+    1000418000: ["imageSlicedViewOf3D"],
+    1000524000: ["attachmentFeedbackLoopDynamicState"],
+    1000495000: ["legacyVertexAttributes"],
+    1000351000: ["mutableDescriptorType"],
+    1000355000: ["depthClipControl"],
+    1000582000: ["depthClampControl"],
+    1000352000: ["vertexInputDynamicState"],
+    1000558000: ["shaderRelaxedExtendedInstruction"],
+    1000381000: ["colorWriteEnable"],
+    1000314007: ["synchronization2"],
+    1000270000: ["hostImageCopy"],
+    1000382000: ["primitivesGeneratedQuery","primitivesGeneratedQueryWithRasterizerDiscard","primitivesGeneratedQueryWithNonZeroStreams"],
+    1000465000: ["legacyDithering"],
+    1000376000: ["multisampledRenderToSingleSampled"],
+    1000466000: ["pipelineProtectedAccess"],
+    1000330000: ["ycbcr2plane444Formats"],
+    1000254000: ["provokingVertexLast","transformFeedbackPreservesProvokingVertex"],
+    1000280000: ["shaderIntegerDotProduct"],
+    1000579000: ["shaderFmaFloat16","shaderFmaFloat32","shaderFmaFloat64"],
+    1000044003: ["dynamicRendering"],
+    1000391000: ["minLod"],
+    1000342000: ["rasterizationOrderColorAttachmentAccess","rasterizationOrderDepthAttachmentAccess","rasterizationOrderStencilAttachmentAccess"],
+    1000320000: ["graphicsPipelineLibrary"],
+    1000451000: ["nestedCommandBuffer","nestedCommandBufferRendering","nestedCommandBufferSimultaneousUse"],
+    1000422000: ["nonSeamlessCubeMap"],
+    1000068001: ["pipelineRobustness"],
+    1000339000: ["attachmentFeedbackLoopLayout"],
+    1000421000: ["depthClampZeroOne"],
+    1000498000: ["pipelineLibraryGroupHandles"],
+    1000499000: ["dynamicRenderingUnusedAttachments"],
+    1000283000: ["depthBiasControl","leastRepresentableValueForceUnormRepresentation","floatRepresentation","depthBiasExact"],
+    1000481000: ["rayTracingPositionFetch"],
+    1000506000: ["cooperativeMatrix","cooperativeMatrixRobustBufferAccess"],
+    1000434000: ["shaderMaximalReconvergence"],
+    1000416000: ["shaderSubgroupRotate","shaderSubgroupRotateClustered"],
+    1000544000: ["shaderExpectAssume"],
+    1000528000: ["shaderFloatControls2"],
+    1000232000: ["dynamicRenderingLocalRead"],
+    1000235000: ["shaderQuadControl"],
+    1000141000: ["shaderBFloat16Type","shaderBFloat16DotProduct","shaderBFloat16CooperativeMatrix"],
+    1000564000: ["shaderReplicatedComposites"],
+    1000642000: ["shaderUniformBufferUnsizedArray"],
+    1000567000: ["shaderFloat8","shaderFloat8CooperativeMatrix"],
+    1000387000: ["shaderUntypedPointers"],
+    1000135009: ["descriptorHeap","descriptorHeapCaptureReplay"],
 };
 
 /** @const {!Object<string, !Array<number>>} the extensions of the protocol: [number, spec version] */
@@ -3676,7 +3815,7 @@ function d_vkCmdResetEvent2(r)
     const a = {};
     a.commandBuffer = r.h();
     a.event = r.h();
-    a.stageMask = r.u64();
+    a.stageMask = r.u64_exact();
     return a;
 }
 function d_vkCmdWaitEvents2(r)
@@ -5968,7 +6107,7 @@ function d_VkPhysicalDeviceImageViewImageFormatInfoEXT_self(r, o)
 function d_VkSemaphoreTypeCreateInfo_self(r, o)
 {
     o.semaphoreType = r.i32();
-    o.initialValue = r.u64();
+    o.initialValue = r.u64_exact();
 }
 function d_VkDeviceQueueTimelineInfoMESA_self(r, o)
 {
@@ -6289,14 +6428,14 @@ function d_VkTimelineSemaphoreSubmitInfo_self(r, o)
     const n0 = r.size();
     if(n0)
     {
-        o.pWaitSemaphoreValues = r.u64s(n0);
+        o.pWaitSemaphoreValues = r.u64_exacts(n0);
     }
     else o.pWaitSemaphoreValues = null;
     o.signalSemaphoreValueCount = r.u32();
     const n1 = r.size();
     if(n1)
     {
-        o.pSignalSemaphoreValues = r.u64s(n1);
+        o.pSignalSemaphoreValues = r.u64_exacts(n1);
     }
     else o.pSignalSemaphoreValues = null;
 }
@@ -6373,10 +6512,10 @@ function d_VkFragmentShadingRateAttachmentInfoKHR_self(r, o)
 }
 function d_VkMemoryBarrier2_self(r, o)
 {
-    o.srcStageMask = r.u64();
-    o.srcAccessMask = r.u64();
-    o.dstStageMask = r.u64();
-    o.dstAccessMask = r.u64();
+    o.srcStageMask = r.u64_exact();
+    o.srcAccessMask = r.u64_exact();
+    o.dstStageMask = r.u64_exact();
+    o.dstAccessMask = r.u64_exact();
 }
 function d_VkExportSemaphoreCreateInfo_self(r, o)
 {
@@ -9309,14 +9448,14 @@ function d_VkSemaphoreWaitInfo_self(r, o)
     const n1 = r.size();
     if(n1)
     {
-        o.pValues = r.u64s(n1);
+        o.pValues = r.u64_exacts(n1);
     }
     else o.pValues = null;
 }
 function d_VkSemaphoreSignalInfo_self(r, o)
 {
     o.semaphore = r.h();
-    o.value = r.u64();
+    o.value = r.u64_exact();
 }
 function d_VkBufferDeviceAddressInfo_self(r, o)
 {
@@ -10657,10 +10796,10 @@ function d_VkSubpassDependency2_self(r, o)
 }
 function d_VkBufferMemoryBarrier2_self(r, o)
 {
-    o.srcStageMask = r.u64();
-    o.srcAccessMask = r.u64();
-    o.dstStageMask = r.u64();
-    o.dstAccessMask = r.u64();
+    o.srcStageMask = r.u64_exact();
+    o.srcAccessMask = r.u64_exact();
+    o.dstStageMask = r.u64_exact();
+    o.dstAccessMask = r.u64_exact();
     o.srcQueueFamilyIndex = r.u32();
     o.dstQueueFamilyIndex = r.u32();
     o.buffer = r.h();
@@ -10669,10 +10808,10 @@ function d_VkBufferMemoryBarrier2_self(r, o)
 }
 function d_VkImageMemoryBarrier2_self(r, o)
 {
-    o.srcStageMask = r.u64();
-    o.srcAccessMask = r.u64();
-    o.dstStageMask = r.u64();
-    o.dstAccessMask = r.u64();
+    o.srcStageMask = r.u64_exact();
+    o.srcAccessMask = r.u64_exact();
+    o.dstStageMask = r.u64_exact();
+    o.dstAccessMask = r.u64_exact();
     o.oldLayout = r.i32();
     o.newLayout = r.i32();
     o.srcQueueFamilyIndex = r.u32();
@@ -10683,8 +10822,8 @@ function d_VkImageMemoryBarrier2_self(r, o)
 function d_VkSemaphoreSubmitInfo_self(r, o)
 {
     o.semaphore = r.h();
-    o.value = r.u64();
-    o.stageMask = r.u64();
+    o.value = r.u64_exact();
+    o.stageMask = r.u64_exact();
     o.deviceIndex = r.u32();
 }
 function d_VkCommandBufferSubmitInfo_self(r, o)

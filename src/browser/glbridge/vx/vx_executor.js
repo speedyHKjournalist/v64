@@ -26,8 +26,15 @@
         DISPATCH: 34, DISPATCH_INDIRECT: 35, CLEAR_ATTACHMENTS: 36,
         QUERY_POOL_CREATE: 37, BEGIN_QUERY: 38, END_QUERY: 39, COPY_QUERY_RESULTS: 40, TEXTURE_READ: 41, TEXTURE_WRITE: 42,
         TEXTURE_IMPORT: 43, XFB_BIND: 44, XFB_BEGIN: 45, XFB_END: 46, SET_STENCIL_COMPARE_MASK: 47, SET_STENCIL_WRITE_MASK: 48,
-        SET_DEPTH_BIAS: 49,
+        SET_DEPTH_BIAS: 49, COMPUTE_BARRIER: 50, SET_DYNAMIC_STATE: 51,
     };
+    const DYNAMIC = {
+        CULL: 1000267000, FRONT: 1000267001, TOPOLOGY: 1000267002, VIEWPORT_COUNT: 1000267003, SCISSOR_COUNT: 1000267004,
+        STRIDE: 1000267005, DEPTH_TEST: 1000267006, DEPTH_WRITE: 1000267007, DEPTH_COMPARE: 1000267008,
+        STENCIL_TEST: 1000267010, STENCIL_OP: 1000267011, DISCARD: 1000377001, DEPTH_BIAS: 1000377002, RESTART: 1000377004,
+    };
+    const DYNAMIC_RASTER = new Set([3, DYNAMIC.CULL, DYNAMIC.FRONT, DYNAMIC.TOPOLOGY, DYNAMIC.DEPTH_TEST, DYNAMIC.DEPTH_WRITE,
+        DYNAMIC.DEPTH_COMPARE, DYNAMIC.STENCIL_TEST, DYNAMIC.STENCIL_OP, DYNAMIC.DEPTH_BIAS]);
     // VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT; VkPrimitiveTopology's vertices a primitive (lists only)
     const QUERY_XFB = 1000028004;
     const LIST_VERTICES = { 0: 1, 1: 2, 3: 3 };
@@ -41,7 +48,9 @@
     // for its sampler (below 960: xfb.rs binds from there)
     const ELEMENTS = 300, ELEMENTS_END = 960;
     /** vx_naga's translation flags */
-    const TRANSLATE = { KEEP: 1, NO_DEPTH: 2, REVERSE_DEPTH: 4, SERIAL_COMPUTE: 16 };
+    const TRANSLATE = { KEEP: 1, NO_DEPTH: 2, REVERSE_DEPTH: 4, SERIAL_COMPUTE: 16, WIDE_VARYINGS: 32, STANDARD_UNIFORM_LAYOUT: 64,
+        SINGLETON_SUBGROUPS: 128, SPLIT_RGBA32: 256, SAMPLE_SHADING: 512, SAMPLE_ALPHA_COVERAGE: 1024,
+        REFLECT_CLIP_DISTANCES: 2048, ROBUST_IMAGES: 4096, ROBUST_FIXED_BUFFERS: 8192, HELPER_QUERY: 16384, POINT_COORD_ZERO: 32768 };
     /** The descriptor (binding * 1024 + element) a WGSL binding is of */
     const descriptorKey = binding => binding >= ELEMENTS && binding < ELEMENTS_END ?
         ((binding - ELEMENTS) >> 5) * 1024 + ((binding - ELEMENTS) >> 1 & 15) : (binding >> 1) * 1024;
@@ -59,6 +68,7 @@
     const STENCIL_OP = ["keep", "zero", "replace", "increment-clamp", "decrement-clamp", "invert", "increment-wrap", "decrement-wrap"];
     // the group and binding of push constants (vx/naga): after the sets, or in the last group
     const PUSH_BINDING = 998;
+    const HELPER_QUERY_BINDING = 996;
     // (WebGPU's uniform buffers a stage, the default limit; the rest a stage
     // uses are read-only storage buffers: createPipeline)
     const MAX_UNIFORMS_PER_STAGE = 12;
@@ -85,6 +95,7 @@
      * texture, "swizzled" for a swizzled color view; null: the view itself
      */
     const copyMode = (v, kind) => {
+        if (v.f.block > 1 && v.texture.decodeBc) return "bcRead";
         if (kind === "texture" && v.f.hasDepth && v.descriptor.aspect !== "stencil-only" && v.texture.samples <= 1) return "depthRead";
         if (v.swizzle && !v.f.depth && v.texture.samples <= 1 && kind !== "storage-texture") return "swizzled";
         return null;
@@ -99,9 +110,159 @@
     const SRGB_TWIN = { "rgba8unorm": "rgba8unorm-srgb", "rgba8unorm-srgb": "rgba8unorm", "bgra8unorm": "bgra8unorm-srgb", "bgra8unorm-srgb": "bgra8unorm" };
     const VIEW_DIMENSION = ["2d", "2d", "3d", "cube", "2d-array", "2d-array", "cube-array"];
     const ADDRESS = ["repeat", "mirror-repeat", "clamp-to-edge", "clamp-to-edge", "mirror-repeat"];
+    const MIRROR_SAMPLER = 0x40000000;
+    const BORDER_COLOR = 0x80000000;
     const COMPARE = ["never", "less", "equal", "less-equal", "greater", "not-equal", "greater-equal", "always"];
 
+    /** Check only the section before the first SPIR-V function. */
+    function needsSpecialization(spirv) {
+        const words = new Uint32Array(spirv.buffer, spirv.byteOffset, spirv.byteLength >>> 2);
+        for (let i = 5; i < words.length;) {
+            const size = words[i] >>> 16, opcode = words[i] & 0xFFFF;
+            if (!size || size > words.length - i || opcode === 54) break; // OpFunction
+            if (opcode >= 48 && opcode <= 52) return true; // OpSpecConstant*
+            if (opcode === 331 && words[i + 2] === 38) return true; // OpExecutionModeId LocalSizeId
+            if (opcode === 71 && size === 4 && words[i + 2] === 11 && words[i + 3] === 25) return true; // BuiltIn WorkgroupSize
+            i += size;
+        }
+        return false;
+    }
+
+    function spirvCapability(shader, capability) {
+        const bytes = shader.spirv;
+        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+        for (let i = 5; i + 1 < words.length && words[i] === 0x00020011; i += 2) { // OpCapability
+            if (words[i + 1] === capability) return true;
+        }
+        return false;
+    }
+
+    const usesClipDistance = shader => shader.clipDistance ??= spirvCapability(shader, 32);
+    const usesCullDistance = shader => shader.cullDistance ??= spirvCapability(shader, 33);
+
+    function geometryUnsupportedBuiltin(shader, allowViewportIndex = false) {
+        const bytes = shader.spirv;
+        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+        for (let i = 5; i + 1 < words.length && words[i] === 0x00020011; i += 2) {
+            // OpCapability: GeometryPointSize, ClipDistance, CullDistance, MultiViewport, GeometryStreams.
+            const capability = words[i + 1];
+            if ([24, 32, 33, 54].includes(capability) || capability === 57 && !allowViewportIndex) return true;
+        }
+        return false;
+    }
+
+    function spirvBuiltin(shader, builtin) {
+        const bytes = shader.spirv;
+        const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+        for (let i = 5; i < words.length;) {
+            const count = words[i] >>> 16, op = words[i] & 0xffff;
+            if (!count || i + count > words.length || op === 54) break;
+            // OpDecorate and OpMemberDecorate, decoration BuiltIn.
+            if (op === 71 && count === 4 && words[i + 2] === 11 && words[i + 3] === builtin ||
+                op === 72 && count === 5 && words[i + 3] === 11 && words[i + 4] === builtin) return true;
+            i += count;
+        }
+        return false;
+    }
+
+    function geometryViewports(regions) {
+        const rect = values => Array.isArray(values) && values.length === 4 &&
+            values.every(Number.isSafeInteger) && values[0] >= 0 && values[1] >= 0 &&
+            values[2] > 0 && values[3] > 0;
+        if (!Array.isArray(regions) || !regions.length || regions.length > 16)
+            throw new Error("experimental geometry viewport routing requires one to sixteen regions");
+        for (const [index, region] of regions.entries()) {
+            const { viewport, scissor } = region || {};
+            if (!Array.isArray(viewport) || viewport.length !== 6 || !rect(viewport.slice(0, 4)) ||
+                !rect(scissor) || !viewport.slice(4).every(Number.isFinite) ||
+                viewport[4] < 0 || viewport[4] > viewport[5] || viewport[5] > 1)
+                throw new Error("experimental geometry viewport routing requires positive static rectangles and ordered depth ranges");
+            const [x, y, w, h] = viewport, [sx, sy, sw, sh] = scissor;
+            if (sx < x || sy < y || sx + sw > x + w || sy + sh > y + h)
+                throw new Error("experimental geometry scissor must be contained in its viewport");
+            // Distinct scissor regions cannot access the same attachment samples.
+            for (let j = 0; j < index; j++) {
+                const [ox, oy, ow, oh] = regions[j].scissor;
+                if (sx < ox + ow && ox < sx + sw && sy < oy + oh && oy < sy + sh)
+                    throw new Error("experimental geometry scissors must be disjoint");
+            }
+        }
+        return regions;
+    }
+
+    const triangleIndices = topology => topology === 3 ? "vec3u(3u * prim, 3u * prim + 1u, 3u * prim + 2u)" :
+        topology === 4 ? "vec3u(prim, prim + 1u + (prim & 1u), prim + 2u - (prim & 1u))" :
+        "vec3u(prim + 1u, prim + 2u, 0u)";
+
+    function shaderEntryIndex(translation, stage) {
+        const kind = { 1: "vertex", 16: "fragment", 32: "compute" }[stage.stage];
+        return translation.entries.findIndex(entry => entry.name === stage.entry && (!kind || entry.stage === kind));
+    }
+
+    function activeViews(mask) {
+        const views = [];
+        for (let index = 0; mask; index++, mask >>>= 1) if (mask & 1) views.push(index);
+        return views;
+    }
+
+    /** Replace a scalar SPIR-V ViewIndex input with the selected replay layer. */
+    function specializeViewIndex(shader, index) {
+        const words = new Uint32Array(shader.spirv.buffer, shader.spirv.byteOffset, shader.spirv.byteLength >>> 2);
+        const instructions = [], inputs = new Set();
+        let multiview = false;
+        for (let at = 5; at < words.length;) {
+            const length = words[at] >>> 16;
+            if (!length || length > words.length - at) throw new Error("invalid SPIR-V in multiview pipeline");
+            const inst = words.subarray(at, at + length);
+            at += length;
+            instructions.push(inst);
+            if ((inst[0] & 0xffff) === 17 && inst[1] === 4439) multiview = true;
+            if ((inst[0] & 0xffff) === 71 && inst[2] === 11 && inst[3] === 4440) inputs.add(inst[1]); // OpDecorate BuiltIn ViewIndex
+        }
+        if (!inputs.size && !multiview) return shader;
+        const output = Array.from(words.subarray(0, 5)), pointers = new Map(), constants = new Map(), definitions = [];
+        const emit = (opcode, args) => output.push((1 + args.length) << 16 | opcode, ...args);
+        let globals = true;
+        for (const inst of instructions) {
+            const op = inst[0] & 0xffff;
+            if (op === 32) pointers.set(inst[1], inst[3]); // OpTypePointer
+            if (op === 59 && inputs.has(inst[2])) { // OpVariable
+                const type = pointers.get(inst[1]);
+                if (!type || inst[3] !== 1) throw new Error("unsupported SPIR-V ViewIndex input");
+                const id = output[3]++;
+                definitions.push([type, id, index]);
+                constants.set(inst[2], id);
+                continue;
+            }
+            if (op === 17 && inst[1] === 4439 || (op === 71 || op === 5) && inputs.has(inst[1])) continue; // MultiView capability; decorations and name
+            if (op === 10) { // OpExtension
+                const name = new Uint8Array(inst.buffer, inst.byteOffset + 4, inst.byteLength - 4);
+                if (new TextDecoder().decode(name).split("\0", 1)[0] === "SPV_KHR_multiview") continue;
+            }
+            if (op === 15) { // OpEntryPoint: omit the replaced input from the interface
+                let end = 3;
+                while (end < inst.length) {
+                    const part = inst[end++];
+                    if (!(part & 255) || !(part & 0xff00) || !(part & 0xff0000) || !(part >>> 24)) break;
+                }
+                emit(op, [...inst.subarray(1, end), ...inst.subarray(end).filter(id => !inputs.has(id))]);
+                continue;
+            }
+            if (op === 54 && globals) { // OpFunction: constants precede function bodies
+                for (const def of definitions) emit(43, def);
+                globals = false;
+            }
+            if (op === 61 && constants.has(inst[3])) { // OpLoad -> OpCopyObject
+                emit(83, [inst[1], inst[2], constants.get(inst[3])]);
+                continue;
+            }
+            for (const word of inst) output.push(word);
+        }
+        return { spirv: new Uint8Array(Uint32Array.from(output).buffer), translations: new Map() };
+    }
+
     class SerialComputeError extends Error {}
+    const { PreciseOcclusionCounter, PreciseOcclusionError = Error } = global.V86VXPreciseOcclusion || {};
 
     class VXExecutor {
         /**
@@ -110,6 +271,10 @@
         constructor(options) {
             this.device = options.device;
             this.experimentalSerialCompute = options.experimentalSerialCompute === true;
+            this.experimentalFragmentClipDistance = options.experimentalFragmentClipDistance === true;
+            this.experimentalHelperQuery = options.experimentalHelperQuery === true;
+            this.experimentalPreciseOcclusion = options.experimentalPreciseOcclusion === true;
+            this.fragmentSources = new WeakMap();
             this.formats = options.formats || global.V86VenusFormats || {};
             /** a pipeline's buffers' least binding sizes (group << 16 | binding), by its groups (which its variants share) */
             this.bindingSizes = new WeakMap();
@@ -126,13 +291,16 @@
             this.errors = 0;
             this.stats = { batches: 0, commands: 0, readbacks: 0, submits: 0, draws: 0, dispatches: 0, pipelines: 0 };
             if (this.experimentalSerialCompute) this.stats.serialDispatches = 0;
+            if (this.experimentalHelperQuery) this.stats.helperQueryDraws = 0;
             this.write = null;
             this.nagaUrl = options.nagaUrl || global.V86VenusNagaUrl || (SCRIPT ? new URL("vx_naga.wasm", SCRIPT).href : "vx_naga.wasm");
             this.naga = null;
             this.pass = null;
             this.computePass = null;
             this.queryResolves = [];
+            this.passUpdates = [];
             this.activeQuery = -1;
+            this.preciseOcclusion = null;
             this.ones = null;
             // transform feedback: each counter's bytes (memory:offset -> value), as End wrote it; the active query
             this.xfbCounters = new Map();
@@ -148,6 +316,7 @@
                 vertex: [], vertexDirty: true, index: null, indexDirty: true,
                 push: new Uint8Array(256), pushVersion: 0,
                 viewport: null, scissor: null, blend: null, stencilReference: 0, stencilMasks: [0xFF, 0xFF], stencilBack: [0xFF, 0xFF, 0], dynamicDirty: true,
+                raster: new Map(), stencilOps: [null, null], vertexStrides: [],
                 passWidth: 0, passHeight: 0,
                 // transform feedback: the buffers ({ memory, offset, size } by binding), whether it is active, the bytes captured into each
                 xfb: { buffers: [], active: false, written: [0, 0, 0, 0] },
@@ -178,8 +347,11 @@
         release(object) {
             if (object.buffer) object.buffer.destroy();
             if (object.querySet) object.querySet.destroy();
+            object.bcRead?.texture.destroy();
             // (an imported image's texture is its GX surface's)
-            if (object.texture && object.kind === "texture" && !object.borrowed) object.texture.destroy();
+            if (object.texture && object.kind === "texture" && !object.borrowed) {
+                for (const texture of object.rgba32Samples?.flat() || object.layerTextures || [object.texture]) texture.destroy();
+            }
         }
 
         /**
@@ -195,19 +367,40 @@
             const end = Math.min(words[2], words.length);
             this.stats.batches++;
             const serialBefore = this.stats.serialDispatches;
+            const helperBefore = this.stats.helperQueryDraws;
+            const submitsBefore = this.stats.submits;
             // (WebGPU's validation errors come later: what a batch did wrong is warned about)
             this.device.pushErrorScope("validation");
+            let multiview = null;
             for (let at = 4; at + 2 <= end;) {
                 const op = words[at], n = words[at + 1];
                 const body = words.subarray(at + 2, at + 2 + n);
                 at += 2 + n;
                 this.stats.commands++;
                 try {
+                    if (multiview) {
+                        if (op === VX.END_PASS) {
+                            const { desc, commands } = multiview;
+                            multiview = null;
+                            await this.replayMultiview(desc, commands);
+                        } else multiview.commands.push([op, body]);
+                        continue;
+                    }
+                    if (op === VX.BEGIN_PASS) {
+                        const desc = this.json(body, 0);
+                        if (desc.view_mask && desc.precise_occlusion)
+                            throw new PreciseOcclusionError("precise occlusion with multiview is unsupported");
+                        if (desc.view_mask) multiview = { desc, commands: [] };
+                        else this.beginPass(desc);
+                        continue;
+                    }
                     const r = this.command(op, body);
                     // (pipelines wait for their shaders' translation)
                     if (r && r.then) await r;
                 } catch (error) {
-                    if (error instanceof SerialComputeError) {
+                    if (this.experimentalPreciseOcclusion && error instanceof PreciseOcclusionError)
+                        this.discardPreciseBatch();
+                    if (error instanceof SerialComputeError || this.experimentalPreciseOcclusion && error instanceof PreciseOcclusionError) {
                         await this.device.popErrorScope();
                         throw error;
                     }
@@ -215,24 +408,38 @@
                     this.warn("exception:" + op + ":" + error.message, "VX op " + op + " failed: " + (error.stack || error));
                 }
             }
+            if (this.preciseOcclusion) {
+                this.discardPreciseBatch();
+                await this.device.popErrorScope();
+                throw new PreciseOcclusionError("precise occlusion render pass has no end");
+            }
             this.endPasses();
             this.flushEncoder();
             const validation = this.device.popErrorScope();
             if (this.stats.serialDispatches !== serialBefore) {
                 const error = await validation;
                 if (error) throw new SerialComputeError("experimental Vulkan memory model: " + error.message);
+            } else if (this.stats.helperQueryDraws !== helperBefore) {
+                const error = await validation;
+                if (error) throw new Error("experimental helper invocation: " + error.message);
+            } else if (this.experimentalPreciseOcclusion) {
+                const error = await validation;
+                if (error) throw new PreciseOcclusionError(error.message);
             } else validation.then(error => {
                 if (!error) return;
                 this.errors++;
                 this.warn("validation:" + error.message.slice(0, 80), "WebGPU: " + error.message);
             });
             const pending = this.pending.splice(0);
+            // A Vulkan submission can signal a fence without any mapped
+            // writes. Its acknowledgement still represents GPU completion.
+            if (this.stats.submits !== submitsBefore) pending.push(this.device.queue.onSubmittedWorkDone());
             if (pending.length) await Promise.all(pending);
         }
 
         command(op, b) {
             switch (op) {
-                case VX.MEMORY_CREATE: return this.createMemory(b[0], b[1] + b[2] * 0x100000000);
+                case VX.MEMORY_CREATE: return this.createMemory(b[0], b[1] + b[2] * 0x100000000, b.length > 3 ? b.subarray(3) : null);
                 case VX.DESTROY: {
                     const object = this.objects.get(b[0]);
                     if (object) {
@@ -248,8 +455,16 @@
                 case VX.TEXTURE_CREATE: return this.createTexture(b);
                 case VX.VIEW_CREATE: return this.createView(b);
                 case VX.SAMPLER_CREATE: return this.createSampler(b);
-                case VX.BEGIN: return;
-                case VX.END: this.stats.submits++; return this.flushEncoder();
+                case VX.BEGIN:
+                    this.state.raster.clear();
+                    this.state.stencilOps.fill(null);
+                    this.state.vertexStrides.length = 0;
+                    return;
+                case VX.END:
+                    if (this.preciseOcclusion) throw new PreciseOcclusionError("precise occlusion render pass has no end");
+                    this.stats.submits++;
+                    return this.flushEncoder();
+                case VX.COMPUTE_BARRIER: return this.endComputePass();
                 case VX.COPY_BUFFER: return this.copyBuffer(b);
                 case VX.FILL_BUFFER: return this.fillBuffer(b);
                 case VX.UPDATE_BUFFER: return this.updateBuffer(b);
@@ -265,23 +480,27 @@
                 case VX.PIPELINE_CREATE: return this.createPipeline(b[0], this.json(b, 1));
                 case VX.BEGIN_PASS: return this.beginPass(this.json(b, 0));
                 case VX.END_PASS: {
+                    if (this.preciseOcclusion?.query) throw new PreciseOcclusionError("precise occlusion query has no end");
                     this.endPass();
+                    this.preciseOcclusion = null;
+                    if (this.passDesc) this.resolveRgba32Pass(this.passDesc);
                     // (the depth and stencil resolved, VK_KHR_depth_stencil_resolve's sample zero)
                     const depth = this.passDesc && this.passDesc.depth;
-                    if (depth && depth.resolve) this.resolveDepthStencil(depth);
+                    if (depth && depth.resolve) this.resolveDepthStencil(depth, this.passDesc.view_index);
                     return;
                 }
                 case VX.BIND_PIPELINE: {
                     const p = this.objects.get(b[0]);
                     if (p && p.kind === "pipeline") {
                         if (p.compute) this.state.compute = p;
-                        else { this.state.graphics = p; this.state.pipelineApplied = false; }
+                        else { this.state.graphics = p.views?.get(this.passDesc?.view_index) || p; this.state.pipelineApplied = false; }
                     }
                     return;
                 }
                 case VX.SET_BIND_GROUP: return this.setBindGroup(b);
                 case VX.SET_VERTEX_BUFFER: {
                     this.state.vertex[b[0]] = { memory: b[1], offset: b[2] + b[3] * 0x100000000, size: b[4] + b[5] * 0x100000000 };
+                    if (b.length > 6) this.state.vertexStrides[b[0]] = b[6];
                     this.state.vertexDirty = true;
                     return;
                 }
@@ -313,12 +532,20 @@
                     if (b[0] & 2) this.state.stencilBack[1] = b[1] & 0xFF;
                     return;
                 case VX.SET_DEPTH_BIAS: this.state.depthBias = Array.from(b.subarray(0, 3), f32); return;
+                case VX.SET_DYNAMIC_STATE:
+                    if (b[0] === DYNAMIC.STENCIL_OP) {
+                        const face = { compare: COMPARE[b[5]], failOp: STENCIL_OP[b[2]], depthFailOp: STENCIL_OP[b[4]], passOp: STENCIL_OP[b[3]] };
+                        if (b[1] & 1) this.state.stencilOps[0] = face;
+                        if (b[1] & 2) this.state.stencilOps[1] = face;
+                    } else this.state.raster.set(b[0], b[1]);
+                    return;
                 case VX.DRAW: return this.draw(b, 0);
                 case VX.DRAW_INDEXED: return this.draw(b, 1);
                 case VX.DRAW_INDIRECT: return this.draw(b, 2);
                 case VX.DISPATCH: return this.dispatch(b, false);
                 case VX.DISPATCH_INDIRECT: return this.dispatch(b, true);
-                case VX.CLEAR_ATTACHMENTS: return this.clearAttachments(this.json(b, 0));
+                case VX.CLEAR_ATTACHMENTS:
+                    return this.clearAttachments(this.json(b, 0));
                 case VX.QUERY_POOL_CREATE:
                     if (b[1] === 0) this.objects.set(b[0], { kind: "queries", querySet: this.device.createQuerySet({ type: "occlusion", count: Math.max(1, b[2]) }) });
                     // (transform feedback's: the captures count the primitives)
@@ -326,6 +553,11 @@
                     return;
                 case VX.BEGIN_QUERY:
                     if (this.objects.get(b[0]) && this.objects.get(b[0]).xfb) { this.xfbQuery = { pool: b[0], query: b[1], written: 0, needed: 0 }; return; }
+                    if (this.preciseOcclusion) {
+                        if (!this.pass || this.passInfo.occlusion !== b[0] || b[1] >= this.objects.get(b[0]).querySet.count)
+                            throw new PreciseOcclusionError("precise occlusion query is outside its pool's render pass");
+                        return this.preciseOcclusion.begin(b[0], b[1]);
+                    }
                     if (this.pass && this.passInfo.occlusion === b[0]) { this.pass.beginOcclusionQuery(b[1]); this.activeQuery = b[1]; }
                     else this.warn("query-outside", "an occlusion query outside of a render pass, or of another pool than the pass's");
                     return;
@@ -338,6 +570,7 @@
                             new Uint32Array([q.written >>> 0, Math.floor(q.written / 0x100000000), q.needed >>> 0, Math.floor(q.needed / 0x100000000)]));
                         return;
                     }
+                    if (this.preciseOcclusion) return this.preciseOcclusion.end(b[0], b[1], this.memory(b[2]));
                     if (!this.pass || this.activeQuery !== b[1]) return;
                     this.pass.endOcclusionQuery();
                     this.activeQuery = -1;
@@ -363,14 +596,30 @@
 
         encoder() {
             // (copies and render passes are outside of compute passes)
-            if (this.computePass) { this.computePass.end(); this.computePass = null; }
+            this.endComputePass();
             if (!this.encoderInstance) this.encoderInstance = this.device.createCommandEncoder();
             return this.encoderInstance;
         }
 
         endPasses() {
             this.endPass();
+            this.endComputePass();
+        }
+
+        endComputePass() {
             if (this.computePass) { this.computePass.end(); this.computePass = null; }
+        }
+
+        /** Drop an unsupported experimental submission before publishing a query result. */
+        discardPreciseBatch() {
+            this.pass?.end();
+            this.pass = null;
+            this.endComputePass();
+            this.encoderInstance = null;
+            this.preciseOcclusion = null;
+            this.queryResolves.length = 0;
+            this.passUpdates.length = 0;
+            for (const resource of this.transient.splice(0)) resource.destroy();
         }
 
         /** the occlusion queries a pass ended: their results into their pools' memory (through 256-aligned places) */
@@ -388,8 +637,8 @@
 
         /**
          * vkCmdCopyQueryPoolResults: the u64 results (`values` a query: two
-         * for transform feedback's), or their low halves, and availability
-         * (1: run in order, they are done)
+         * for transform feedback's), or their low halves, with availability
+         * captured at the command. Older batches omit the availability bits.
          */
         copyQueryResults(b) {
             const [from, first, count, to, low, high, stride, flags] = b;
@@ -398,7 +647,7 @@
             if (!src || !dst) return;
             const offset = low + high * 0x100000000, size = flags & 1 ? 8 : 4;
             if (!this.ones) {
-                this.ones = this.device.createBuffer({ size: 8, usage: BUFFER.COPY_SRC, mappedAtCreation: true });
+                this.ones = this.device.createBuffer({ size: 16, usage: BUFFER.COPY_SRC, mappedAtCreation: true });
                 new Uint32Array(this.ones.getMappedRange()).set([1, 0]);
                 this.ones.unmap();
             }
@@ -406,8 +655,16 @@
             for (let i = 0; i < count; i++) {
                 const at = offset + i * stride;
                 if (at + values * size > dst.buffer.size) break;
-                for (let k = 0; k < values; k++) encoder.copyBufferToBuffer(src.buffer, ((first + i) * values + k) * 8, dst.buffer, at + k * size, size);
-                if (flags & 4 && at + (values + 1) * size <= dst.buffer.size) encoder.copyBufferToBuffer(this.ones, 0, dst.buffer, at + values * size, size);
+                const available = b.length <= 9 || (b[9 + (i >>> 5)] >>> (i & 31) & 1) !== 0;
+                if (available || flags & 8) {
+                    for (let k = 0; k < values; k++) {
+                        const source = available ? src.buffer : this.ones;
+                        const start = available ? ((first + i) * values + k) * 8 : 8;
+                        encoder.copyBufferToBuffer(source, start, dst.buffer, at + k * size, size);
+                    }
+                }
+                if (flags & 4 && at + (values + 1) * size <= dst.buffer.size)
+                    encoder.copyBufferToBuffer(this.ones, available ? 0 : 8, dst.buffer, at + values * size, size);
             }
         }
 
@@ -439,7 +696,9 @@
         // ------------------------------------------------------------------
         // Memory
 
-        createMemory(id, size) {
+        createMemory(id, size, initial) {
+            // A multiview pass can replay the same inline descriptor allocation.
+            if (initial && this.objects.has(id)) return;
             const limit = this.device.limits.maxBufferSize;
             if (size > limit) {
                 this.warn("memory-size", "memory of " + size + " bytes is more than WebGPU's buffers have (" + limit + ")");
@@ -447,7 +706,12 @@
             }
             const usage = BUFFER.COPY_SRC | BUFFER.COPY_DST | BUFFER.INDEX | BUFFER.VERTEX | BUFFER.UNIFORM | BUFFER.STORAGE |
                 BUFFER.INDIRECT | BUFFER.QUERY_RESOLVE;
-            this.objects.set(id, { kind: "memory", buffer: this.device.createBuffer({ size: align(Math.max(4, size), 4), usage }), size });
+            const buffer = this.device.createBuffer({ size: align(Math.max(4, size), 4), usage, mappedAtCreation: !!initial });
+            if (initial) {
+                new Uint32Array(buffer.getMappedRange()).set(initial);
+                buffer.unmap();
+            }
+            this.objects.set(id, { kind: "memory", buffer, size });
         }
 
         memory(id) {
@@ -600,6 +864,12 @@
         }
 
         updateBuffer(b) {
+            if (this.pass) {
+                // The Vulkan model stages timestamps as buffer updates. Their
+                // query results are consumed after the render pass closes.
+                this.passUpdates.push(b);
+                return;
+            }
             const dst = this.memory(b[0]);
             const offset = b[1] + b[2] * 0x100000000, length = b[3];
             if (!dst || !length) return;
@@ -613,12 +883,12 @@
         format(vk) {
             const entry = this.formats[vk];
             if (!entry || !entry[0]) return null;
-            const [wanted, caps, , bytes] = entry;
+            const [wanted, caps, , bytes, block = 1] = entry;
             // (an optional format the device has not got: the nearest it has)
             const gpu = wanted === "depth32float-stencil8" && this.device && !this.device.features.has(wanted) ? "depth24plus-stencil8" : wanted;
-            return { gpu, bytes, caps, float: /[fx]/.test(caps), int: caps.includes("i"), depth: caps.includes("d"), packed: caps.includes("p") ? vk : 0,
+            return { gpu, bytes, block, caps, float: /[fx]/.test(caps), int: caps.includes("i"), depth: caps.includes("d"), packed: caps.includes("p") ? vk : 0,
                 renderable: caps.includes("r") || caps.includes("d"),
-                uint: /uint$/.test(gpu), sint: /sint$/.test(gpu),
+                uint: /uint$/.test(gpu), sint: /sint$/.test(gpu), opaqueAlpha: vk === 131 || vk === 132,
                 hasDepth: /^depth/.test(gpu), hasStencil: /stencil/.test(gpu) };
         }
 
@@ -627,6 +897,14 @@
             const f = this.format(vkformat);
             if (!f) {
                 this.warn("format" + vkformat, "images of VkFormat " + vkformat + " are not done");
+                return;
+            }
+            const supported = this.device.features;
+            if (f.block > 1 && (!(type === 1 || type === 2 && supported.has("texture-compression-bc-sliced-3d")) ||
+                ((width % f.block || height % f.block) && !supported.has("texture-compression-unaligned")) ||
+                samples !== 1 || !supported.has("texture-compression-bc") ||
+                f.opaqueAlpha && !supported.has("texture-component-swizzle"))) {
+                this.warn("bc-image", "the requested BC geometry or view semantics exceed the WebGPU device's capabilities");
                 return;
             }
             let gpu_usage = TEXTURE.COPY_SRC | TEXTURE.COPY_DST | TEXTURE.TEXTURE_BINDING;
@@ -643,10 +921,29 @@
                 format: f.gpu, mipLevelCount: mips, sampleCount: samples > 1 ? 4 : 1, usage: gpu_usage,
             };
             // VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT: its sRGB twin may view it
-            if (flags & 0x8 && SRGB_TWIN[f.gpu]) descriptor.viewFormats = [SRGB_TWIN[f.gpu]];
+            const srgbBc = /^bc[1237]-rgba-unorm(-srgb)?$/.test(f.gpu);
+            const twin = SRGB_TWIN[f.gpu] || (srgbBc ? f.gpu.endsWith("-srgb") ? f.gpu.slice(0, -5) : f.gpu + "-srgb" : null);
+            if (flags & 0x8 && twin) descriptor.viewFormats = [twin];
             if (samples > 1) descriptor.usage &= ~TEXTURE.STORAGE_BINDING;
-            const texture = this.device.createTexture(descriptor);
-            this.objects.set(id, { kind: "texture", texture, vkformat, f, volume, width, height, depth, mips, layers, samples });
+            let rgba32Samples = null;
+            let layerTextures = null;
+            if (!volume && samples === 4 && f.gpu === "rgba32float") {
+                // Four renderable native R32Float attachments preserve the four
+                // 32-bit components and the device's native sample coverage.
+                descriptor.size[2] = 1;
+                descriptor.format = "r32float";
+                rgba32Samples = Array.from({ length: layers }, () => Array.from({ length: 4 }, () => this.device.createTexture(descriptor)));
+            } else if (!volume && samples > 1 && layers > 1) {
+                // WebGPU multisampled textures have one physical layer. A Vulkan
+                // multiview attachment selects one of these textures for each view.
+                descriptor.size[2] = 1;
+                layerTextures = Array.from({ length: layers }, () => this.device.createTexture(descriptor));
+            }
+            const texture = rgba32Samples?.[0][0] || layerTextures?.[0] || this.device.createTexture(descriptor);
+            // SwiftShader's direct BC sampling can return zero for valid
+            // uploaded data. Keep the encoded texture for copies/snapshots.
+            const decodeBc = f.block > 1 && this.device.adapterInfo?.architecture === "swiftshader";
+            this.objects.set(id, { kind: "texture", texture, layerTextures, rgba32Samples, vkformat, f, volume, width, height, depth, mips, layers, samples, decodeBc });
         }
 
         /**
@@ -715,11 +1012,15 @@
                 baseMipLevel: baseMip, mipLevelCount: mips,
                 baseArrayLayer: t.volume ? 0 : baseLayer, arrayLayerCount: t.volume ? 1 : layers,
             };
-            const view = this.view(t.texture, Object.assign({}, descriptor));
             // the view's swizzle (VkComponentMapping: identity 0, zero 1, one 2, r..a 3..6) as
             // codes 0 zero, 1 one, 2..5 r..a; none when it is the identity
-            const codes = [0, 1, 2, 3].map(i => components[i] === 0 || components[i] === undefined ? i + 2 : components[i] - 1);
-            const swizzle = codes.join() === "2,3,4,5" ? null : codes;
+            const codes = [0, 1, 2, 3].map(i => !components[i] ? i + 2 : components[i] - 1);
+            if (f.opaqueAlpha || f.block > 1 && !t.decodeBc && this.device.features.has("texture-component-swizzle")) {
+                descriptor.swizzle = codes.map(code => "01rgba"[f.opaqueAlpha && code === 5 ? 1 : code]).join("");
+            }
+            const view = t.rgba32Samples ? null : t.layerTextures ? this.view(t.layerTextures[baseLayer],
+                { ...descriptor, dimension: "2d", baseArrayLayer: 0, arrayLayerCount: 1 }) : this.view(t.texture, { ...descriptor });
+            const swizzle = descriptor.swizzle || codes.join() === "2,3,4,5" ? null : codes;
             this.objects.set(id, { kind: "view", view, descriptor, texture: t, f, aspect, baseMip, mips, baseLayer, layers, dimension, swizzle });
         }
 
@@ -765,6 +1066,7 @@
 
         /** a view's copy (`mode`: copyMode's), drawn again: v[mode].view is the one bound */
         swizzleCopy(v, generation, mode) {
+            if (mode === "bcRead") return this.bcCopy(v, generation);
             const t = v.texture, f = v.f, depth = mode === "depthRead";
             const type = f.uint ? "u32" : f.sint ? "i32" : "f32";
             // (a copy of four components, of the view's kind and at least its precision; depth's in its
@@ -834,21 +1136,131 @@
             this.stats.swizzleCopies = (this.stats.swizzleCopies || 0) + 1;
         }
 
+        bcCopy(v, generation) {
+            const t = v.texture;
+            const width = Math.max(1, t.width >> v.baseMip), height = Math.max(1, t.height >> v.baseMip);
+            if (!v.bcRead) {
+                const srgb = v.f.gpu.endsWith("-srgb");
+                const format = srgb ? "rgba8unorm-srgb" : "rgba8unorm";
+                const texture = this.device.createTexture({ size: [width, height, v.layers], mipLevelCount: v.mips,
+                    format: "rgba8unorm", viewFormats: srgb ? [format] : [],
+                    usage: TEXTURE.STORAGE_BINDING | TEXTURE.TEXTURE_BINDING });
+                v.bcRead = { texture, view: this.view(texture, { dimension: v.dimension, format }) };
+                this.swizzleEpoch = (this.swizzleEpoch || 0) + 1;
+            }
+            const key = "bc-decode";
+            let pipeline = this.pipelines.get(key);
+            if (!pipeline) {
+                const code = `
+struct Params { stride: u32, format: u32, swizzle: u32, pad: u32 }
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> p: Params;
+fn rgb565(bits: u32) -> vec3u {
+    let c = (vec3u(bits) >> vec3u(11, 5, 0)) & vec3u(31, 63, 31);
+    return (c << vec3u(3, 2, 3)) | (c >> vec3u(2, 4, 2));
+}
+fn alpha3(lo: u32, hi: u32, pixel: u32) -> u32 {
+    let shift = pixel * 3u;
+    let low = (lo >> 16u) | (hi << 16u);
+    let high = hi >> 16u;
+    var code = high >> ((shift - 32u) & 31u);
+    if (shift < 32u) {
+        code = low >> shift;
+        if (shift > 29u) { code |= high << (32u - shift); }
+    }
+    code &= 7u;
+    let a = lo & 255u;
+    let b = (lo >> 8u) & 255u;
+    if (code == 0u) { return a; }
+    if (code == 1u) { return b; }
+    if (a > b) { return ((8u - code) * a + (code - 1u) * b) / 7u; }
+    if (code < 6u) { return ((6u - code) * a + (code - 1u) * b) / 5u; }
+    return select(0u, 255u, code == 7u);
+}
+fn component(c: vec4u, channel: u32) -> u32 {
+    if (channel < 2u) { return channel * 255u; }
+    return c[channel - 2u];
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if (any(id.xy >= textureDimensions(dst))) { return; }
+    let index = (id.x & 3u) + 4u * (id.y & 3u);
+    let words = select(4u, 2u, p.format == 1u);
+    let base = p.stride * (id.y / 4u) + words * (id.x / 4u);
+    let colors = src[base + words - 2u];
+    let a = rgb565(colors & 65535u);
+    let b = rgb565(colors >> 16u);
+    let code = (src[base + words - 1u] >> (2u * index)) & 3u;
+    var c = vec4u(0, 0, 0, 255);
+    if (code == 0u) { c = vec4u(a, 255); }
+    else if (code == 1u) { c = vec4u(b, 255); }
+    else if (p.format == 1u && (colors & 65535u) <= colors >> 16u) {
+        if (code == 2u) { c = vec4u((a + b) / 2u, 255); }
+        else { c.a = 0u; }
+    } else {
+        c = vec4u(((4u - code) * a + (code - 1u) * b) / 3u, 255);
+    }
+    if (p.format == 2u) {
+        c.a = ((src[base + index / 8u] >> (4u * (index % 8u))) & 15u) * 17u;
+    } else if (p.format == 3u) { c.a = alpha3(src[base], src[base + 1u], index); }
+    let rgba = vec4u(component(c, p.swizzle & 7u), component(c, (p.swizzle >> 3u) & 7u),
+        component(c, (p.swizzle >> 6u) & 7u), component(c, (p.swizzle >> 9u) & 7u));
+    textureStore(dst, vec2i(id.xy), vec4f(rgba) / 255.0);
+}`;
+                const module = this.device.createShaderModule({ code });
+                pipeline = this.device.createComputePipeline({ layout: "auto", compute: { module } });
+                this.pipelines.set(key, pipeline);
+            }
+            const format = 1 + ((t.vkformat - 133) >> 1);
+            const swizzle = (v.swizzle || [2, 3, 4, 5]).reduce((bits, x, i) => bits | x << i * 3, 0);
+            const encoder = this.encoder();
+            for (let m = 0; m < v.mips; m++) {
+                const w = Math.max(1, width >> m), h = Math.max(1, height >> m);
+                const pitch = align(align(w, 4) / 4 * t.f.bytes, 256), rows = align(h, 4) / 4;
+                const encoded = this.scratch(pitch * rows, BUFFER.COPY_DST | BUFFER.STORAGE);
+                const settings = this.device.createBuffer({ size: 16, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
+                this.device.queue.writeBuffer(settings, 0, Uint32Array.of(pitch / 4, format, swizzle, 0));
+                this.transient.push(settings);
+                for (let l = 0; l < v.layers; l++) {
+                    encoder.copyTextureToBuffer({ texture: t.texture, mipLevel: v.baseMip + m, origin: [0, 0, v.baseLayer + l] },
+                        { buffer: encoded, bytesPerRow: pitch, rowsPerImage: rows }, [align(w, 4), align(h, 4), 1]);
+                    const target = v.bcRead.texture.createView({ dimension: "2d", baseMipLevel: m, mipLevelCount: 1,
+                        baseArrayLayer: l, arrayLayerCount: 1 });
+                    const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+                        { binding: 0, resource: { buffer: encoded } }, { binding: 1, resource: target },
+                        { binding: 2, resource: { buffer: settings } },
+                    ] });
+                    const pass = encoder.beginComputePass();
+                    pass.setPipeline(pipeline);
+                    pass.setBindGroup(0, group);
+                    pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+                    pass.end();
+                }
+            }
+            v.bcRead.generation = generation;
+        }
+
         createSampler(b) {
-            const [id, mag, min, mipmap, u, v, w, bias, anisotropy, compare, compareOp, minLod, maxLod] = b;
+            const [id, mag, min, mipmap, u, v, w, bias, anisotropy, compare, compareOp, minLod, maxLod, mirrorClamp, border] = b;
             const linear = mag === 1 && min === 1 && mipmap === 1;
+            const addressMode = mode => mirrorClamp && mode === 4 ? "clamp-to-edge" : ADDRESS[mode] || "repeat";
             const descriptor = {
                 magFilter: mag === 1 ? "linear" : "nearest", minFilter: min === 1 ? "linear" : "nearest",
                 mipmapFilter: mipmap === 1 ? "linear" : "nearest",
-                addressModeU: ADDRESS[u] || "repeat", addressModeV: ADDRESS[v] || "repeat", addressModeW: ADDRESS[w] || "repeat",
+                addressModeU: addressMode(u), addressModeV: addressMode(v), addressModeW: addressMode(w),
                 lodMinClamp: Math.max(0, f32(minLod)), lodMaxClamp: Math.max(Math.max(0, f32(minLod)), Math.min(32, f32(maxLod))),
                 maxAnisotropy: linear ? Math.max(1, Math.min(16, Math.floor(f32(anisotropy)))) : 1,
             };
             if (compare) descriptor.compare = COMPARE[compareOp] || "always";
             if (f32(bias)) this.warn("lod-bias", "samplers' LOD bias is not done");
-            if (u === 3 || v === 3 || w === 3) this.warn("border", "clamp to border is clamp to edge");
+            const borderMode = u === 3 || v === 3 || w === 3;
+            const nearestBorder = borderMode && border !== undefined && !compare && mag === 0 && min === 0 && border <= 5;
+            if (borderMode && !nearestBorder) this.warn("border", "this clamp-to-border sampler uses clamp to edge");
             // (its address modes, for integer images' samples: vx_naga's int_wraps)
-            this.objects.set(id, { kind: "sampler", sampler: this.device.createSampler(descriptor), wrap: (u & 15) | (v & 15) << 4 | (w & 15) << 8 });
+            this.objects.set(id, { kind: "sampler", sampler: this.device.createSampler(descriptor),
+                wrap: (u & 15) | (v & 15) << 4 | (w & 15) << 8, mirrorClamp: !!mirrorClamp,
+                border: nearestBorder ? border : undefined });
         }
 
         /** The aspect a copy names, and the bytes of its texels */
@@ -943,10 +1355,12 @@
          * written a bit at a time (a draw replacing through a write mask of the
          * bit, discarding where sample 0's bit is clear)
          */
-        resolveDepthStencil(desc) {
-            const v = this.attachmentOf(desc.view), r = this.attachmentOf(desc.resolve);
+        resolveDepthStencil(desc, index = 0) {
+            const v = this.attachmentOf(desc.view, index), r = this.attachmentOf(desc.resolve, index);
             if (!v || !r || v.texture.samples <= 1 || r.texture.samples > 1) return;
-            const f = r.f, layer = { dimension: "2d", baseMipLevel: v.baseMip, mipLevelCount: 1, baseArrayLayer: v.texture.volume ? 0 : v.baseLayer, arrayLayerCount: 1 };
+            const sourceTexture = v.texture.layerTextures?.[v.baseLayer] || v.texture.texture;
+            const f = r.f, layer = { dimension: "2d", baseMipLevel: v.baseMip, mipLevelCount: 1,
+                baseArrayLayer: v.texture.volume || v.texture.layerTextures ? 0 : v.baseLayer, arrayLayerCount: 1 };
             const encoder = this.encoder();
             const vs = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n" +
                 "    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);\n}\n";
@@ -964,7 +1378,7 @@
                         depthStencil: { format: f.gpu, depthWriteEnabled: true, depthCompare: "always" } });
                     this.pipelines.set(key, pipeline);
                 }
-                const source = v.texture.texture.createView(Object.assign({ aspect: "depth-only", format: v.f.gpu.replace(/-stencil8$/, "") }, layer));
+                const source = sourceTexture.createView(Object.assign({ aspect: "depth-only", format: v.f.gpu.replace(/-stencil8$/, "") }, layer));
                 const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: ds });
                 pass.setPipeline(pipeline);
                 pass.setBindGroup(0, this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: source }] }));
@@ -972,7 +1386,7 @@
                 pass.end();
             }
             if (desc.resolve_stencil && f.hasStencil && v.f.hasStencil) {
-                const source = v.texture.texture.createView(Object.assign({ aspect: "stencil-only", format: "stencil8" }, layer));
+                const source = sourceTexture.createView(Object.assign({ aspect: "stencil-only", format: "stencil8" }, layer));
                 const pass = encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: Object.assign({}, ds,
                     { stencilLoadOp: "clear", stencilClearValue: 0 }) });
                 pass.setStencilReference(0xFF);
@@ -1189,16 +1603,17 @@
             }
             const a = t && t.samples <= 1 ? this.copyAspect(t, aspectMask) : null;
             if (!a) return this.respond(request, null);
-            const w = Math.max(1, t.width >> mip), h = Math.max(1, t.height >> mip);
+            const block = t.f.block, w = align(Math.max(1, t.width >> mip), block), h = align(Math.max(1, t.height >> mip), block);
+            const rows = h / block;
             // (the texture's texels: rgba8unorm ones of 16-bit packed formats)
-            const rowBytes = w * a.gpu, aligned = align(rowBytes, 256);
-            const target = this.device.createBuffer({ size: aligned * h, usage: BUFFER.MAP_READ | BUFFER.COPY_DST });
+            const rowBytes = w / block * a.gpu, aligned = align(rowBytes, 256);
+            const target = this.device.createBuffer({ size: aligned * rows, usage: BUFFER.MAP_READ | BUFFER.COPY_DST });
             this.encoder().copyTextureToBuffer({ texture: t.texture, mipLevel: mip, origin: [0, 0, layer], aspect: a.aspect },
-                { buffer: target, bytesPerRow: aligned, rowsPerImage: h }, [w, h, 1]);
+                { buffer: target, bytesPerRow: aligned, rowsPerImage: rows }, [w, h, 1]);
             this.flushEncoder();
             this.pending.push(target.mapAsync(1).then(() => {
-                const all = new Uint8Array(target.getMappedRange()), out = new Uint8Array(rowBytes * h);
-                for (let r = 0; r < h; r++) out.set(all.subarray(r * aligned, r * aligned + rowBytes), r * rowBytes);
+                const all = new Uint8Array(target.getMappedRange()), out = new Uint8Array(rowBytes * rows);
+                for (let r = 0; r < rows; r++) out.set(all.subarray(r * aligned, r * aligned + rowBytes), r * rowBytes);
                 target.destroy();
                 this.respond(request, out);
             }, () => { target.destroy(); this.respond(request, null); }));
@@ -1221,11 +1636,12 @@
             }
             const a = this.copyAspect(t, aspectMask);
             if (!a) return;
-            const w = Math.max(1, t.width >> mip), h = Math.max(1, t.height >> mip);
-            if (length < w * h * a.gpu) return;
+            const block = t.f.block, w = align(Math.max(1, t.width >> mip), block), h = align(Math.max(1, t.height >> mip), block);
+            const rowBytes = w / block * a.gpu, rows = h / block;
+            if (length < rowBytes * rows) return;
             this.flushEncoder();
             this.device.queue.writeTexture({ texture: t.texture, mipLevel: mip, origin: [0, 0, layer], aspect: a.aspect },
-                new Uint8Array(b.buffer, b.byteOffset + 20, length), { bytesPerRow: w * a.gpu, rowsPerImage: h }, [w, h, 1]);
+                new Uint8Array(b.buffer, b.byteOffset + 20, length), { bytesPerRow: rowBytes, rowsPerImage: rows }, [w, h, 1]);
         }
 
         copyBufferImage(b) {
@@ -1244,18 +1660,20 @@
                 return;
             }
             const offset = low + high * 0x100000000;
-            const pitch = (rowLength || w) * a.bytes, rows = imageHeight || h;
+            const block = t.f.block;
+            const pitch = align(rowLength || w, block) / block * a.bytes, rows = align(imageHeight || h, block) / block;
             const slices = t.volume ? d : layers;
-            const rowBytes = w * a.bytes, aligned = align(rowBytes, 256);
+            const copyRows = align(h, block) / block;
+            const rowBytes = align(w, block) / block * a.bytes, aligned = align(rowBytes, 256);
             const place = { texture: t.texture, mipLevel: mip, origin: [x, y, t.volume ? z : layer], aspect: a.aspect };
-            const size = [w, h, slices];
+            const size = [align(w, block), align(h, block), slices];
             if (t.f.packed && a.aspect === "all") return this.copyPacked(m, { offset, pitch, image: pitch * rows }, place, size, toImage, t.f.packed);
             // (depth and stencil: WebGPU copies only whole subresources of them)
             if (t.f.depth && (x || y || w !== Math.max(1, t.width >> mip) || h !== Math.max(1, Math.max(1, t.height) >> mip))) {
                 return this.copyPartialAspect(toImage, m, { offset, pitch, image: pitch * rows }, t, a, mip, layer, slices, x, y, w, h);
             }
             const encoder = this.encoder();
-            if (pitch % 256 === 0 && offset % 4 === 0) {
+            if (pitch % 256 === 0 && offset % (block > 1 ? a.bytes : 4) === 0) {
                 const layout = { buffer: m.buffer, offset, bytesPerRow: pitch, rowsPerImage: rows };
                 if (toImage) encoder.copyBufferToTexture(layout, place, size);
                 else encoder.copyTextureToBuffer(place, layout, size);
@@ -1263,26 +1681,26 @@
             }
             if ((offset | pitch | rowBytes | pitch * rows) & 3) {
                 // (rows not in whole dwords: repacked by a compute shader to and from WebGPU's pitch)
-                const staging = this.scratch(aligned * h * slices, BUFFER.COPY_SRC | BUFFER.COPY_DST | BUFFER.STORAGE);
-                const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: h };
-                const guest = { offset, pitch, image: pitch * rows }, ours = { offset: 0, pitch: aligned, image: aligned * h };
+                const staging = this.scratch(aligned * copyRows * slices, BUFFER.COPY_SRC | BUFFER.COPY_DST | BUFFER.STORAGE);
+                const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: copyRows };
+                const guest = { offset, pitch, image: pitch * rows }, ours = { offset: 0, pitch: aligned, image: aligned * copyRows };
                 if (toImage) {
-                    this.repack(m.buffer, guest, staging, ours, rowBytes, h, slices);
+                    this.repack(m.buffer, guest, staging, ours, rowBytes, copyRows, slices);
                     this.encoder().copyBufferToTexture(layout, place, size);
                 }
                 else {
                     this.encoder().copyTextureToBuffer(place, layout, size);
-                    this.repack(staging, ours, m.buffer, guest, rowBytes, h, slices);
+                    this.repack(staging, ours, m.buffer, guest, rowBytes, copyRows, slices);
                 }
                 return;
             }
             // row by row through a staging buffer of WebGPU's pitch
-            const staging = this.scratch(aligned * h * slices, BUFFER.COPY_SRC | BUFFER.COPY_DST);
-            const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: h };
+            const staging = this.scratch(aligned * copyRows * slices, BUFFER.COPY_SRC | BUFFER.COPY_DST);
+            const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: copyRows };
             if (!toImage) encoder.copyTextureToBuffer(place, layout, size);
             for (let s = 0; s < slices; s++) {
-                for (let r = 0; r < h; r++) {
-                    const there = offset + s * pitch * rows + r * pitch, here = (s * h + r) * aligned;
+                for (let r = 0; r < copyRows; r++) {
+                    const there = offset + s * pitch * rows + r * pitch, here = (s * copyRows + r) * aligned;
                     if (toImage) encoder.copyBufferToBuffer(m.buffer, there, staging, here, rowBytes);
                     else encoder.copyBufferToBuffer(staging, here, m.buffer, there, rowBytes);
                 }
@@ -1314,7 +1732,17 @@
                 this.warn("copy-d24", "copies of 24-bit depth are not done");
                 return;
             }
-            const size = [w, h, s.volume ? d : layers];
+            const block = s.f.block, targetBlock = t.f.block;
+            if ((block > 1 || targetBlock > 1) && as.bytes !== at.bytes) {
+                this.warn("copy-bc-layout", "image copies require equal bytes per texel block");
+                return;
+            }
+            // Vulkan gives the extent in source texels. Matching blocks cover
+            // different texel extents in a size-compatible target format.
+            const columns = Math.ceil(w / block), rows = Math.ceil(h / block);
+            const slices = s.volume || t.volume ? d : layers;
+            const size = [columns * block, rows * block, slices];
+            const targetSize = [columns * targetBlock, rows * targetBlock, slices];
             const from = { texture: s.texture, mipLevel: smip, origin: [sx, sy, s.volume ? sz : slayer], aspect: as.aspect };
             const to = { texture: t.texture, mipLevel: dmip, origin: [dx, dy, t.volume ? dz : dlayer], aspect: at.aspect };
             const base = f => f.gpu.replace("-srgb", "");
@@ -1322,22 +1750,23 @@
                 this.warn("copy-packed", "copies between 16-bit packed images and others are not done");
                 return;
             }
-            if (base(s.f) === base(t.f)) {
+            if (base(s.f) === base(t.f) && s.volume === t.volume) {
                 this.encoder().copyTextureToTexture(from, to, size);
                 return;
             }
             // formats of the same size: through a buffer
-            const aligned = align(w * as.bytes, 256);
-            const staging = this.scratch(aligned * h * size[2], BUFFER.COPY_SRC | BUFFER.COPY_DST);
-            const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: h };
+            const aligned = align(columns * as.bytes, 256);
+            const staging = this.scratch(aligned * rows * slices, BUFFER.COPY_SRC | BUFFER.COPY_DST);
+            const layout = { buffer: staging, offset: 0, bytesPerRow: aligned, rowsPerImage: rows };
             this.encoder().copyTextureToBuffer(from, layout, size);
-            this.encoder().copyBufferToTexture(layout, to, size);
+            this.encoder().copyBufferToTexture(layout, to, targetSize);
         }
 
         /** A view of one mip and layer (or depth slice's layer: 0) for a render pass */
         attachment(t, mip, layer, format) {
-            return this.view(t.texture, { format: format || t.f.gpu, dimension: t.volume ? "3d" : "2d", baseMipLevel: mip, mipLevelCount: 1,
-                baseArrayLayer: t.volume ? 0 : layer, arrayLayerCount: 1 });
+            const texture = t.layerTextures?.[layer] || t.texture;
+            return this.view(texture, { format: format || t.f.gpu, dimension: t.volume ? "3d" : "2d", baseMipLevel: mip, mipLevelCount: 1,
+                baseArrayLayer: t.volume || t.layerTextures ? 0 : layer, arrayLayerCount: 1 });
         }
 
         clearImage(b) {
@@ -1346,6 +1775,13 @@
             if (!t) return;
             this.touch(t.texture);
             const encoder = this.encoder();
+            if (t.rgba32Samples) {
+                for (let layer = baseLayer; layer < baseLayer + layers; layer++) {
+                    const colorAttachments = this.rgba32Attachments(t.rgba32Samples[layer], { load: 1, store: 0, clear: [v0, v1, v2, v3] });
+                    encoder.beginRenderPass({ colorAttachments }).end();
+                }
+                return;
+            }
             for (let mip = baseMip; mip < baseMip + mips; mip++) {
                 const slices = t.volume ? Math.max(1, t.depth >> mip) : layers;
                 for (let i = 0; i < slices; i++) {
@@ -1385,6 +1821,11 @@
             // size: a region, or an image of another size, is resolved whole
             // into a single-sample copy, and the region copied from there)
             const whole = !sx && !sy && !dx && !dy && w === sw && h === sh && tw === sw && th === sh;
+            if (s.rgba32Samples) {
+                if (!whole) throw new Error("partial RGBA32Float multisample resolve is unsupported");
+                for (let i = 0; i < layers; i++) this.resolveRgba32(s.rgba32Samples[slayer + i], this.attachment(t, dmip, dlayer + i));
+                return;
+            }
             let single = null;
             if (!whole) {
                 single = this.device.createTexture({ size: [sw, sh, 1], format: s.f.gpu, usage: TEXTURE.RENDER_ATTACHMENT | TEXTURE.COPY_SRC });
@@ -1469,7 +1910,8 @@
             // source's depth its middle maps to, Vulkan's rule), else the layers
             const sd = Math.max(1, s.depth >> smip), td = Math.max(1, t.depth >> dmip);
             const slices = t.volume ? Math.abs(dz1 - dz0) : layers;
-            const volumeSource = s.volume ? s.texture.createView({ dimension: "3d", baseMipLevel: smip, mipLevelCount: 1 }) : null;
+            const sourceMip = { baseMipLevel: smip, mipLevelCount: 1, ...(s.f.opaqueAlpha ? { swizzle: "rgb1" } : {}) };
+            const volumeSource = s.volume ? s.texture.createView({ dimension: "3d", ...sourceMip }) : null;
             for (let i = 0; i < slices; i++) {
                 const z = Math.min(dz0, dz1) + i;
                 let ubo = rects;
@@ -1479,7 +1921,7 @@
                     ubo = this.scratch(48, BUFFER.UNIFORM | BUFFER.COPY_DST);
                     encoder.copyBufferToBuffer(this.staging(new Uint8Array(rect.buffer)), 0, ubo, 0, 48);
                 }
-                const source = volumeSource || s.texture.createView({ dimension: "2d", baseMipLevel: smip, mipLevelCount: 1,
+                const source = volumeSource || s.texture.createView({ dimension: "2d", ...sourceMip,
                     baseArrayLayer: slayer + (t.volume ? 0 : i), arrayLayerCount: 1 });
                 const entries = [{ binding: 0, resource: { buffer: ubo } }, { binding: 1, resource: source }];
                 if (sampler) entries.push({ binding: 2, resource: sampler });
@@ -1523,10 +1965,13 @@
          * the uniform buffers (group << 16 | binding) that are read-only
          * storage buffers in it (spilledUniforms)
          */
-        translateNow(shader, push, flags, storage = [], wraps = [], mapping = null, reflect = false) {
+        translateNow(shader, push, flags, storage = [], wraps = [], mapping = null, reflect = false, link = [], clip = []) {
+            if (global.navigator?.gpu?.wgslLanguageFeatures.has("uniform_buffer_standard_layout"))
+                flags |= TRANSLATE.STANDARD_UNIFORM_LAYOUT;
             const key = String(push) + (flags ? ":f" + flags : "") + (storage.length ? ":" + storage.join(",") : "") +
                 (wraps.length ? ":w" + wraps.flat().join(",") : "") +
-                (mapping ? ":m" + [mapping.entry, mapping.bank, mapping.uniformBank, ...mapping.slots].join(",") : "") + (reflect ? ":r" : "");
+                (mapping ? ":m" + [mapping.entry, mapping.bank, mapping.uniformBank, ...mapping.slots].join(",") : "") +
+                (reflect ? ":r" : "") + (link.length ? ":l" + link.flat().join(",") : "") + (clip.length ? ":c" + clip.join(",") : "");
             let t = shader.translations.get(key);
             if (t) return t;
             const naga = this.naga;
@@ -1540,11 +1985,15 @@
             const slotBytes = mapping ? mapping.slots.length * 4 : 0;
             const slots = slotBytes ? naga.vx_alloc(slotBytes) : 0;
             if (slots) new Uint32Array(naga.memory.buffer, slots, mapping.slots.length).set(mapping.slots);
+            const linkBytes = link.length * 12;
+            const interfacePtr = linkBytes ? naga.vx_alloc(linkBytes) : 0;
+            if (interfacePtr) new Uint32Array(naga.memory.buffer, interfacePtr, link.length * 3).set(link.flat());
             let out;
             try {
                 out = mapping ? naga.vx_translate_mapped(input, shader.spirv.length, push, PUSH_BINDING, flags, wrapList, wraps.length,
-                    mapping.entry, mapping.bank, mapping.uniformBank ? 1 : 0, slots, mapping.slots.length / 3) :
-                    naga.vx_translate(input, shader.spirv.length, push, PUSH_BINDING, flags, list, storage.length, wrapList, wraps.length);
+                    mapping.entry, mapping.bank, mapping.uniformBank ? 1 : 0, slots, mapping.slots.length / 3, interfacePtr, link.length, ...clip) :
+                    naga.vx_translate(input, shader.spirv.length, push, PUSH_BINDING, flags, list, storage.length, wrapList, wraps.length,
+                        interfacePtr, link.length, ...clip);
             } catch (error) {
                 // (a panic: a fresh instance next time)
                 this.naga = null;
@@ -1554,6 +2003,7 @@
             if (list) naga.vx_free(list, storage.length * 4);
             if (wrapList) naga.vx_free(wrapList, wraps.length * 8);
             if (slots) naga.vx_free(slots, slotBytes);
+            if (interfacePtr) naga.vx_free(interfacePtr, linkBytes);
             const length = new DataView(naga.memory.buffer).getUint32(out, true);
             const text = new TextDecoder().decode(new Uint8Array(naga.memory.buffer, out + 4, length));
             naga.vx_free(out, length + 4);
@@ -1568,8 +2018,36 @@
         // ------------------------------------------------------------------
         // Pipelines
 
+        async specializeShader(shader, constants) {
+            shader.needsSpecialization ??= needsSpecialization(shader.spirv);
+            if (!shader.needsSpecialization) return shader;
+            await this.loadNaga();
+            const naga = this.naga;
+            const spec = Object.entries(constants || {}).flatMap(([id, value]) => [
+                Number(id), ...(Array.isArray(value) ? value : [value, 0]),
+            ]);
+            const input = naga.vx_alloc(shader.spirv.length);
+            const list = spec.length ? naga.vx_alloc(spec.length * 4) : 0;
+            try {
+                new Uint8Array(naga.memory.buffer, input, shader.spirv.length).set(shader.spirv);
+                if (list) new Uint32Array(naga.memory.buffer, list, spec.length).set(spec);
+                const out = naga.vx_specialize(input, shader.spirv.length / 4, list, spec.length / 3);
+                const header = new DataView(naga.memory.buffer).getUint32(out, true);
+                const length = header & 0x7fffffff;
+                try {
+                    const bytes = new Uint8Array(naga.memory.buffer, out + 4, length);
+                    if (header >>> 31) throw new Error("specialization: " + new TextDecoder().decode(bytes));
+                    return { spirv: bytes.slice(), translations: new Map(), needsSpecialization: false };
+                } finally { naga.vx_free(out, length + 4); }
+            } finally {
+                if (list) naga.vx_free(list, spec.length * 4);
+                naga.vx_free(input, shader.spirv.length);
+            }
+        }
+
         stageState(t, stage) {
-            const entry = t.entries.find(e => e.name === stage.entry) || t.entries[0];
+            if (this.experimentalPreciseOcclusion && stage.stage === 16 && t.module) this.fragmentSources.set(t.module, t.wgsl);
+            const entry = t.entries[shaderEntryIndex(t, stage)] || t.entries[0];
             const constants = {};
             for (const [id, type] of t.overrides) {
                 if (!(id in stage.constants)) continue;
@@ -1580,9 +2058,51 @@
         }
 
         pipelineTranslation(p, shader, stage, flags, wraps = []) {
+            if (p.wideVaryings) flags |= TRANSLATE.WIDE_VARYINGS;
+            if (p.desc.singleton_subgroups) flags |= TRANSLATE.SINGLETON_SUBGROUPS;
             const mapping = this.descriptorMappings.get(p.groups);
-            return mapping ? this.translateNow(shader, p.desc.set_count, flags, [], wraps, mapping.stages.get(stage)) :
-                this.translateNow(shader, p.push, flags, p.storage, wraps);
+            const link = stage.stage === 1 ? p.vertexLink : undefined;
+            const clip = p.clipEntries?.get(stage);
+            return mapping ? this.translateNow(shader, p.desc.set_count, flags, [], wraps, mapping.stages.get(stage), false, link, clip) :
+                this.translateNow(shader, p.push, flags, p.storage, wraps, null, false, link, clip);
+        }
+
+        planClipDistance(p, translations) {
+            const entries = new Map();
+            p.clipEntries = new Map();
+            for (const [t, stage] of translations) {
+                if (stage.stage !== 1 && stage.stage !== 16) continue;
+                const index = shaderEntryIndex(t, stage);
+                if (index < 0) throw new Error("ClipDistance entry point is absent");
+                entries.set(stage.stage, t.entries[index]);
+                p.clipEntries.set(stage, [index + 1]);
+            }
+            const fragment = entries.get(16), vertex = entries.get(1);
+            if (!fragment?.clipDistances) return;
+            if (!this.experimentalFragmentClipDistance || !this.device.features.has("clip-distances"))
+                throw new Error("fragment ClipDistance requires experimental vertex clipping support");
+            if (translations.length !== 2 || !vertex || p.desc.samples !== 1 || p.desc.view_mask || p.desc.discard)
+                throw new Error("fragment ClipDistance requires a single-sample vertex/fragment pipeline");
+            if (vertex.clipDistances !== fragment.clipDistances)
+                throw new Error("fragment ClipDistance array does not match the vertex output");
+
+            const groups = Math.ceil(fragment.clipDistances / 4);
+            const limit = this.device.limits.maxInterStageShaderVariables;
+            // The native clip array reserves the top locations as well as counting
+            // against the vertex output budget. A point topology needs another slot.
+            const vertexLocations = limit - groups;
+            const points = p.desc.topology === 0 || p.desc.dynamic?.includes(DYNAMIC.TOPOLOGY) === true;
+            const locations = new Set([...vertex.userLocations, ...fragment.userLocations]);
+            const slots = [];
+            for (let slot = 0; slot < vertexLocations && slots.length < groups; slot++) {
+                if (!locations.has(slot)) slots.push(slot);
+            }
+            if (slots.length !== groups || vertex.userLocations.some(location => location >= vertexLocations) ||
+                vertex.userLocations.length + groups + Number(points) > vertexLocations ||
+                fragment.userLocations.length + groups + fragment.fragmentVaryingBuiltins > limit)
+                throw new Error("fragment ClipDistance exceeds the WebGPU inter-stage shader location limit");
+            for (const entry of p.clipEntries.values()) entry.push(...slots.map(slot => slot + 1));
+            p.clipLocations = slots;
         }
 
         /**
@@ -1596,7 +2116,7 @@
         spilledUniforms(translations) {
             const spilled = new Set();
             for (const [t, stage] of translations) {
-                const entry = t.entries.find(e => e.name === stage.entry) || t.entries[0];
+                const entry = t.entries[shaderEntryIndex(t, stage)] || t.entries[0];
                 const uniforms = (entry ? entry.bindings : []).filter(b => b[2] === "uniform").map(([group, binding]) => group << 16 | binding)
                     .sort((a, b) => a - b);
                 for (const key of uniforms.slice(MAX_UNIFORMS_PER_STAGE)) spilled.add(key);
@@ -1612,7 +2132,7 @@
 
         spillExceedsStorageLimit(translations, spilled) {
             return translations.some(([t, stage]) => {
-                const entry = t.entries.find(e => e.name === stage.entry) || t.entries[0];
+                const entry = t.entries[shaderEntryIndex(t, stage)] || t.entries[0];
                 const count = entry?.bindings.filter(([group, binding, kind]) =>
                     kind === "storage" || kind === "storage-rw" || spilled.includes(group << 16 | binding)).length ?? 0;
                 return count > this.storageBindingLimit(stage.stage);
@@ -1626,7 +2146,7 @@
             const bank = p.push << 16 | PUSH_BINDING;
             const bindings = new Map(), packed = new Set();
             const entries = translations.map(([t, stage]) => {
-                const index = t.entries.findIndex(entry => entry.name === stage.entry);
+                const index = shaderEntryIndex(t, stage);
                 if (index < 0) throw new Error("missing descriptor mapping shader entry");
                 const entry = t.entries[index];
                 const uniforms = [];
@@ -1704,38 +2224,180 @@
             return { stages, hostToLogical, members, size, uniformBank };
         }
 
-        async createPipeline(id, d) {
+        async createPipeline(id, d, sources) {
+            if (d.view_mask && d.view_index === undefined) {
+                const views = new Map();
+                for (const index of activeViews(d.view_mask))
+                    views.set(index, await this.createPipeline(null, { ...d, view_index: index }, sources));
+                const p = { ...views.values().next().value, views };
+                if (id !== null) this.objects.set(id, p);
+                return p;
+            }
             const mapped = d.set_count > this.device.limits.maxBindGroups;
             const push = mapped ? this.device.limits.maxBindGroups - 1 : pushGroup(d.set_count);
             const p = { kind: "pipeline", desc: d, compute: d.kind === "compute", gpu: null, groups: new Map(), push,
                 bindGroups: new Map(), error: null, storage: [] };
-            this.objects.set(id, p);
+            if (id !== null) this.objects.set(id, p);
             this.stats.pipelines++;
             try {
+                if (d.experimental_helper_query && (!this.experimentalHelperQuery || p.compute || mapped ||
+                    d.set_count >= this.device.limits.maxBindGroups || d.stages.length !== 2 ||
+                    !d.stages.some(stage => stage.stage === 16) || d.samples !== 1 || d.depth_format ||
+                    d.topology !== 3 || d.dynamic.includes(DYNAMIC.TOPOLOGY) || d.view_mask ||
+                    d.restart || d.dynamic.includes(DYNAMIC.RESTART) || d.discard || d.polygon))
+                    throw new Error("helper query requires the isolated single-sample triangle pipeline");
+                const geometryStage = d.stages.find(stage => stage.stage === 8);
+                if (d.experimental_viewports !== undefined && (!geometryStage || d.viewport || d.scissor || d.dynamic.length ||
+                    d.depth_format || d.depth_clamp || d.discard || d.samples !== 1 || d.alpha_to_coverage || d.sample_shading ||
+                    d.targets.length !== 1 || !d.targets[0].format || d.stages.length !== 3 || !d.stages.some(stage => stage.stage === 16)))
+                    throw new Error("experimental viewport routing requires static single-sample geometry with a color fragment stage");
+                if (geometryStage && (!d.experimental_geometry || mapped || d.view_mask || d.polygon ||
+                    d.dynamic.includes(DYNAMIC.TOPOLOGY) ||
+                    d.stages.some(stage => ![1, 8, 16].includes(stage.stage))))
+                    throw new Error("geometry requires the isolated capture and expansion profile");
+                if (d.null_descriptors && !sources && !d.experimental_serial_compute) {
+                    p.deferredSources = d.stages.map(stage => {
+                        const shader = this.objects.get(stage.shader);
+                        if (!shader) throw new Error("no shader " + stage.shader);
+                        return shader;
+                    });
+                    return p;
+                }
                 if (d.experimental_serial_compute) {
                     await this.createSerialPipeline(p, d.experimental_serial_compute);
-                    return;
+                    return p;
                 }
-                const shaders = d.stages.map(stage => {
-                    const shader = this.objects.get(stage.shader);
-                    if (!shader) throw new Error("no shader " + stage.shader);
-                    return shader;
-                });
-                // (a fragment shader writing depth with no depth attachment: its depth output dropped)
-                const flagsOf = stage => stage.stage === 16 && !d.depth_format ? TRANSLATE.NO_DEPTH : 0;
-                let translations = [];
-                const reflect = async () => {
+                const splitRgba32 = !p.compute && d.samples === 4 && d.targets.some(target => target.format === 109);
+                const emulateAlphaCoverage = d.sample_shading && d.alpha_to_coverage;
+                if (splitRgba32 && (d.targets.length !== 1 || d.targets[0].blend || d.alpha_to_coverage))
+                    throw new Error("RGBA32Float multisampling requires one color target without blending or alpha-to-coverage");
+                const shaders = [];
+                for (const [i, stage] of d.stages.entries()) {
+                    const source = sources ? sources[i] : this.objects.get(stage.shader);
+                    if (!source) throw new Error("no shader " + stage.shader);
+                    const shader = await this.specializeShader(source, stage.constants);
+                    shaders.push(d.view_index === undefined ? shader : specializeViewIndex(shader, d.view_index));
+                }
+                if (d.experimental_helper_query && shaders.some(shader => spirvBuiltin(shader, 7) || usesClipDistance(shader)))
+                    throw new Error("bounded helper triangle splitting does not preserve PrimitiveId or clip distances");
+                if (d.experimental_helper_query && shaders.some(shader =>
+                    // GroupNonUniform through GroupNonUniformQuad.
+                    [61, 62, 63, 64, 65, 66, 67, 68].some(capability => spirvCapability(shader, capability))))
+                    throw new Error("bounded helper triangle splitting does not preserve subgroup participation");
+                const renderStages = d.stages.map((stage, i) => [shaders[i], stage]).filter(([, stage]) => stage !== geometryStage);
+                if (geometryStage && d.experimental_viewports === undefined && spirvBuiltin(shaders[d.stages.indexOf(geometryStage)], 10))
+                    throw new Error("geometry ViewportIndex requires experimental viewport routing");
+                if (d.experimental_viewports !== undefined && renderStages.some(([shader, stage]) =>
+                    spirvBuiltin(shader, 10) || stage.stage === 16 && [61, 62, 63, 64, 65, 66, 67, 68]
+                        .some(capability => spirvCapability(shader, capability))))
+                    throw new Error("experimental viewport routing requires geometry-only ViewportIndex and independent fragment shading");
+                const cullVertex = renderStages.find(([shader, stage]) => stage.stage === 1 && usesCullDistance(shader));
+                const polygon = !p.compute && d.polygon;
+                const largePoints = !p.compute && d.experimental_large_points && !geometryStage && (d.topology === 0 || polygon === 2);
+                if (cullVertex && d.experimental_helper_query)
+                    throw new Error("helper query with vertex CullDistance is unsupported");
+                if (renderStages.some(([shader, stage]) => stage.stage === 16 && usesCullDistance(shader)))
+                    throw new Error("fragment CullDistance is unsupported");
+                if (cullVertex && (!d.experimental_cull_distances || geometryStage || d.view_mask || d.polygon ||
+                    mapped ||
+                    ![3, 4, 5].includes(d.topology) || d.restart || d.provoking_last || usesClipDistance(cullVertex[0]) ||
+                    d.dynamic.includes(DYNAMIC.TOPOLOGY) || d.stages.some(stage => ![1, 16].includes(stage.stage))))
+                    throw new Error("CullDistance requires the isolated triangle profile with first-vertex provoking and no primitive restart");
+                if (polygon && (!d.experimental_non_solid || ![1, 2].includes(polygon) || ![3, 4, 5].includes(d.topology) ||
+                    geometryStage || cullVertex || mapped || d.view_mask || d.depth?.stencil ||
+                    d.restart || d.provoking_last || d.depth_clamp || d.depth_bias || d.samples !== 1 ||
+                    d.dynamic.some(state => [2, 3, DYNAMIC.CULL, DYNAMIC.FRONT, DYNAMIC.TOPOLOGY, DYNAMIC.RESTART,
+                        DYNAMIC.DEPTH_BIAS, DYNAMIC.STENCIL_TEST, DYNAMIC.STENCIL_OP].includes(state)) ||
+                    renderStages.some(([shader, stage]) => stage.stage === 1 && usesClipDistance(shader) || stage.stage === 16 && spirvBuiltin(shader, 17))))
+                    throw new Error("non-solid mode requires the isolated triangle profile with one-pixel rasterization");
+                if (largePoints && (mapped || d.view_mask || cullVertex || d.depth?.stencil || d.depth_bias || d.depth_clamp ||
+                    d.dynamic.some(state => [3, DYNAMIC.TOPOLOGY, DYNAMIC.DEPTH_BIAS, DYNAMIC.STENCIL_TEST, DYNAMIC.STENCIL_OP].includes(state)) ||
+                    renderStages.some(([shader, stage]) => stage.stage === 1 && usesClipDistance(shader) ||
+                        stage.stage === 16 && spirvBuiltin(shader, 17))))
+                    throw new Error("expanded points require one viewport without shader clipping, polygon facing, stencil or depth bias");
+                const records = geometryStage || cullVertex || polygon || largePoints;
+                let cullCapture, viewportCapture;
+                if (cullVertex || d.experimental_viewports !== undefined) {
                     await this.loadNaga();
-                    return d.stages.map((stage, i) => [this.translateNow(shaders[i], d.set_count, flagsOf(stage), [], [], null, true), stage]);
+                    if (cullVertex) cullCapture = this.captureVertexRecords(p, cullVertex[0], true);
+                    else {
+                        const vertexStage = renderStages.find(([, stage]) => stage.stage === 1);
+                        if (!vertexStage) throw new Error("experimental viewport routing requires a vertex stage");
+                        // The geometry stage may be the first stage that writes Position.
+                        viewportCapture = this.captureVertexRecords(p, vertexStage[0], false);
+                    }
+                }
+                const pointFragment = renderStages.find(([shader, stage]) => stage.stage === 16 && spirvBuiltin(shader, 16));
+                p.pointCoordZero = !!pointFragment && !geometryStage && d.topology !== 0 && polygon !== 2;
+                let pointLocation = -1;
+                if (largePoints && pointFragment) {
+                    await this.loadNaga();
+                    // Reflection preserves whole vector/matrix/array location spans.
+                    // Location 95 is outside the guest's fragment input limit.
+                    const [shader, stage] = pointFragment;
+                    const pointPlaceholder = 95;
+                    const translated = this.translateNow(shader, push, (pointPlaceholder + 1) << 24, [], [], null, true);
+                    if (translated.error) throw new Error(translated.error);
+                    const entry = translated.entries.find(entry => entry.name === stage.entry);
+                    if (!entry?.varyings.some(([location]) => location === pointPlaceholder))
+                        throw new Error("missing PointCoord in reflected fragment interface");
+                    const used = new Set(entry.varyings.map(([location]) => location));
+                    const limit = this.device.limits.maxInterStageShaderVariables;
+                    for (let location = 0; location < limit; location++) {
+                        if (!used.has(location)) { pointLocation = location; break; }
+                    }
+                    if (pointLocation < 0) throw new Error("no fragment input location for PointCoord");
+                }
+                // (a fragment shader writing depth with no depth attachment: its depth output dropped)
+                const flagsOf = stage => (stage.stage === 16 && !d.depth_format ? TRANSLATE.NO_DEPTH : 0) |
+                    (stage.stage === 16 && pointLocation >= 0 ? (pointLocation + 1) << 24 : 0) |
+                    (stage.stage === 16 && p.pointCoordZero ? TRANSLATE.POINT_COORD_ZERO : 0) |
+                    (stage.stage === 16 && d.experimental_helper_query ? TRANSLATE.HELPER_QUERY : 0) |
+                    (stage.stage === 16 && splitRgba32 ? TRANSLATE.SPLIT_RGBA32 : 0) |
+                    (stage.stage === 16 && d.sample_shading ? TRANSLATE.SAMPLE_SHADING : 0) |
+                    (stage.stage === 16 && emulateAlphaCoverage ? TRANSLATE.SAMPLE_ALPHA_COVERAGE : 0) |
+                    (d.robust_images ? TRANSLATE.ROBUST_IMAGES : 0) |
+                    (d.robust_fixed_buffers ? TRANSLATE.ROBUST_FIXED_BUFFERS : 0) |
+                    (p.wideVaryings ? TRANSLATE.WIDE_VARYINGS : 0) | (d.singleton_subgroups ? TRANSLATE.SINGLETON_SUBGROUPS : 0);
+                const clip = renderStages.some(([shader, stage]) => stage.stage === 16 && usesClipDistance(shader));
+                if (records && clip) throw new Error("fragment ClipDistance with captured vertices is unsupported");
+                if (records && renderStages.some(([shader, stage]) => stage.stage === 16 && spirvBuiltin(shader, 7)))
+                    throw new Error("fragment PrimitiveID with captured vertices is unsupported");
+                let translations = [];
+                const reflect = async (group = d.set_count) => {
+                    await this.loadNaga();
+                    return renderStages.map(([shader, stage]) => [this.translateNow(shader, group,
+                        flagsOf(stage) | (clip ? TRANSLATE.REFLECT_CLIP_DISTANCES : 0), [], [], null, true), stage]);
                 };
-                if (mapped) {
-                    translations = await reflect();
+                if (mapped || clip) {
+                    translations = await reflect(mapped ? d.set_count : push);
                 } else {
-                    for (const [i, stage] of d.stages.entries()) translations.push([await this.translate(shaders[i], push, [], flagsOf(stage)), stage]);
+                    for (const [shader, stage] of renderStages) {
+                        const t = (stage.stage === 1 && (cullCapture || viewportCapture)) ||
+                            await this.translate(shader, push, [], flagsOf(stage));
+                        translations.push([t, stage]);
+                    }
                 }
                 for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
+                if (clip) this.planClipDistance(p, translations);
+                if (!p.compute && !records && !d.discard && d.stages.length === 2) {
+                    // maintenance4 permits a consumer to read a prefix of a producer vector.
+                    const interfaceOf = kind => {
+                        const pair = translations.find(([, stage]) => stage.stage === kind);
+                        return pair?.[0].entries[shaderEntryIndex(...pair)]?.varyings || [];
+                    };
+                    const outputs = new Map(interfaceOf(1).map(entry => [entry[0], entry.slice(1)]));
+                    const inputs = interfaceOf(16);
+                    p.wideVaryings = inputs.some(([location, components]) => outputs.get(location)?.[0] > components);
+                    p.vertexLink = inputs.filter(([location, , mode, sampling]) => {
+                        const output = outputs.get(location);
+                        return output && (output[1] !== mode || output[2] !== sampling);
+                    }).map(([location, , mode, sampling]) => [location, mode, sampling]);
+                }
                 // (more uniform buffers than a stage has: some are storage, every stage translated so)
                 const spilled = mapped ? [] : this.spilledUniforms(translations);
+                if (cullVertex && spilled.length) throw new Error("CullDistance with uniform spilling is unsupported");
+                if (viewportCapture && spilled.length) throw new Error("experimental viewport routing with uniform spilling is unsupported");
                 if (mapped || spilled.length && this.spillExceedsStorageLimit(translations, spilled)) {
                     if (d.discard || d.stages.some(stage => ![1, 16, 32].includes(stage.stage)))
                         throw new Error("descriptor mapping requires a vertex, fragment or compute shader");
@@ -1749,20 +2411,22 @@
                     this.descriptorMappings.set(p.groups, mapping);
                     translations = d.stages.map((stage, i) => [this.pipelineTranslation(p, shaders[i], stage, flagsOf(stage)), stage]);
                     for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
-                } else if ((p.storage = spilled).length) {
-                    this.stats.spilledUniforms = (this.stats.spilledUniforms || 0) + 1;
+                } else if ((p.storage = spilled).length || p.wideVaryings || p.vertexLink?.length || clip) {
+                    if (spilled.length) this.stats.spilledUniforms = (this.stats.spilledUniforms || 0) + 1;
                     translations = [];
-                    for (const [i, stage] of d.stages.entries()) translations.push([await this.translate(shaders[i], push, p.storage, flagsOf(stage)), stage]);
+                    for (const [shader, stage] of renderStages) translations.push([this.pipelineTranslation(p, shader, stage, flagsOf(stage)), stage]);
                     for (const [t] of translations) if (t.error) throw new Error("shader: " + t.error);
                 }
                 const stages = translations.map(([t, stage]) => [stage.stage, this.stageState(t, stage)]);
                 // (integer images sampled: the draws' samplers' address modes, wrapVariant)
                 p.intsamples = [...new Set(translations.flatMap(([t]) => t.intsamples || []))];
-                p.stageSources = d.stages.map((stage, i) => ({ shader: shaders[i], stage, flags: flagsOf(stage) }));
+                p.mirrorSamplers = [...new Set(translations.flatMap(([t]) => t.mirrorSamplers || []))];
+                p.stageSources = renderStages.map(([shader, stage]) => ({ shader, stage, flags: flagsOf(stage) }));
                 // the bindings the stages use, by group (and the buffers' least sizes)
                 const sizes = new Map();
                 this.bindingSizes.set(p.groups, sizes);
-                for (const [, st] of stages) {
+                for (const [stage, st] of stages) {
+                    if (records && stage === 1) continue;
                     for (const [group, binding, kind, size] of st.entry ? st.entry.bindings : []) {
                         if (!p.groups.has(group)) p.groups.set(group, new Map());
                         p.groups.get(group).set(binding, kind);
@@ -1773,14 +2437,27 @@
                 if (p.compute) {
                     p.gpu = await this.device.createComputePipelineAsync({ layout: "auto", compute: strip(stages[0][1]) });
                     p.workgroup = stages[0][1].entry ? stages[0][1].entry.workgroup : [1, 1, 1];
-                    return;
+                    return p;
                 }
                 const vertex = stages.find(([s]) => s === 1), fragment = stages.find(([s]) => s === 16);
                 if (!vertex) throw new Error("no vertex stage");
                 // (its shader again for the flipped variant)
                 const vertex_stage = d.stages.find(stage => stage.stage === 1);
-                p.vertexSource = { shader: this.objects.get(vertex_stage.shader), stage: vertex_stage };
+                p.vertexSource = { shader: shaders[d.stages.indexOf(vertex_stage)], stage: vertex_stage };
                 p.vertexLayout = this.vertexLayout(d);
+                if (records) {
+                    // A fragment sampler only needs special translation when
+                    // its bound address mode actually requires it. Captured
+                    // pre-raster shaders have no such sampler variant.
+                    const capturedSamplers = largePoints ? translations.some(([t, stage]) => stage.stage === 1 &&
+                        (t.intsamples?.length || t.mirrorSamplers?.length)) : p.intsamples.length || p.mirrorSamplers.length;
+                    if (capturedSamplers || translations.some(([t]) => t.captures))
+                        throw new Error("captured vertices with transform feedback or sampler lowering are unsupported");
+                    if (cullVertex) p.geometry = await this.createCullGeometry(p, cullCapture, fragment?.[1].entry);
+                    else if (polygon) p.geometry = await this.createPolygonGeometry(p, fragment?.[1].entry, largePoints, pointLocation);
+                    else if (largePoints) p.geometry = await this.createPointGeometry(p, fragment?.[1].entry, pointLocation);
+                    else p.geometry = await this.createGeometry(p, shaders[d.stages.indexOf(geometryStage)], fragment?.[1].entry, viewportCapture);
+                }
                 // (VK_BLEND_FACTOR_CONSTANT_ALPHA: WebGPU's constant is the color's for color; such a
                 // pipeline's draws get the constant's alpha in all four, warned when it uses both)
                 const colorFactors = d.targets.filter(x => x.blend).flatMap(x => [x.src_color, x.dst_color]);
@@ -1788,21 +2465,25 @@
                 if (p.constantAlpha && colorFactors.some(f => f === 10 || f === 11)) this.warn("constant-alpha", "a pipeline blends with the constant's color and its alpha (not done)");
                 // (flat varyings of a pipeline of GL's provoking vertex: its draws reordered, provokingLast)
                 p.flat = !!(vertex[1].entry && vertex[1].entry.flat);
-                const buffers = p.vertexLayout.native ? p.vertexLayout.buffers : p.vertexLayout.packed;
+                const buffers = p.geometry ? p.geometry.buffers : p.vertexLayout.native ? p.vertexLayout.buffers : p.vertexLayout.packed;
                 // (triangle fans: lists, drawn through fanIndices)
-                const topology = d.topology === 5 ? "triangle-list" : TOPOLOGY[d.topology];
+                const topology = TOPOLOGY[p.geometry?.topology ?? (d.topology === 5 ? 3 : d.topology)];
                 if (!topology) this.warn("topology" + d.topology, "topology " + d.topology + " is not done");
                 const descriptor = {
                     layout: "auto",
-                    vertex: Object.assign(strip(vertex[1]), { buffers }),
+                    vertex: Object.assign(p.geometry ? this.geometryVertex(p.geometry, 0) : strip(vertex[1]), { buffers }),
                     primitive: {
                         topology: topology || "triangle-list",
-                        cullMode: d.cull === 1 ? "front" : d.cull === 2 ? "back" : "none",
-                        frontFace: d.front ? "cw" : "ccw",
+                        cullMode: polygon || largePoints ? "none" : d.cull === 1 ? "front" : d.cull === 2 ? "back" : "none",
+                        frontFace: !largePoints && d.front ? "cw" : "ccw",
                     },
-                    multisample: { count: d.samples > 1 ? 4 : 1, mask: d.sample_mask >>> 0, alphaToCoverageEnabled: d.alpha_to_coverage },
+                    multisample: { count: d.samples > 1 ? 4 : 1, mask: d.sample_mask >>> 0,
+                        alphaToCoverageEnabled: d.alpha_to_coverage && !emulateAlphaCoverage },
                 };
-                if (d.polygon) this.warn("polygon-mode", "polygon modes other than fill are fill");
+                if (d.depth_clamp && !d.discard) {
+                    if (!this.device.features.has("depth-clip-control")) throw new Error("depth clamp requires depth-clip-control");
+                    descriptor.primitive.unclippedDepth = true;
+                }
                 if (d.depth_format) {
                     const f = this.format(d.depth_format);
                     const z = d.depth || { test: false, write: false, compare: 7, stencil: false };
@@ -1815,10 +2496,10 @@
                     if (f.hasStencil) Object.assign(descriptor.depthStencil, { stencilFront: face(z.front), stencilBack: face(z.back),
                         stencilReadMask: z.stencil && z.front ? z.front.read_mask : 0xFFFFFFFF, stencilWriteMask: z.stencil && z.front ? z.front.write_mask : 0 });
                     // (WebGPU biases triangles only)
-                    if (d.depth_bias && d.topology >= 3) Object.assign(descriptor.depthStencil, { depthBias: Math.round(d.depth_bias.constant),
+                    if (d.depth_bias && (p.geometry?.topology ?? d.topology) >= 3) Object.assign(descriptor.depthStencil, { depthBias: Math.round(d.depth_bias.constant),
                         depthBiasSlopeScale: d.depth_bias.slope, depthBiasClamp: d.depth_bias.clamp });
                 }
-                const targets = d.targets.map(t => {
+                let targets = d.targets.map(t => {
                     const f = this.format(t.format);
                     if (!f) return null;
                     const target = { format: f.gpu, writeMask: d.discard ? 0 : t.write_mask & alphaMask(f) };
@@ -1831,6 +2512,10 @@
                     };
                     return target;
                 });
+                if (splitRgba32) {
+                    const mask = targets[0].writeMask;
+                    targets = Array.from({ length: 4 }, (_, channel) => ({ format: "r32float", writeMask: mask >> channel & 1 }));
+                }
                 if (fragment && !d.discard) descriptor.fragment = Object.assign(strip(fragment[1]), { targets });
                 else if (d.discard) {
                     // rasterizer discard: a fragment stage that writes nothing,
@@ -1856,6 +2541,7 @@
                 p.error = String(error && error.message || error);
                 this.warn("pipeline:" + p.error, "a pipeline failed: " + p.error);
             }
+            return p;
         }
 
         async createSerialPipeline(p, serial) {
@@ -1881,9 +2567,239 @@
             p.serialLimit = serial.max_invocations;
         }
 
+        /** Translate the vertex and geometry stages to GPU compute, keeping the Vulkan position. */
+        async createGeometry(p, shader, fragment, vertexCapture) {
+            const { desc: d, vertexSource: vertex, push } = p;
+            const own = this.device.limits.maxBindGroups - 1;
+            const input = { 0: 1, 1: 2, 3: 3, 6: 4, 8: 6 }[d.topology];
+            const viewports = d.experimental_viewports === undefined ? null : geometryViewports(d.experimental_viewports);
+            if (!input || d.restart || geometryUnsupportedBuiltin(shader, !!viewports) || geometryUnsupportedBuiltin(vertex.shader))
+                throw new Error("unsupported geometry input, shader built-in or bind group layout");
+            const capture = vertexCapture || this.captureVertexRecords(p, vertex.shader, false);
+            const expand = this.translateGeometry(shader, own, push, !d.provoking_last);
+            if (capture.error || expand.error) throw new Error(capture.error || expand.error);
+            if (capture.entries.length !== 1 || capture.entries[0].name !== vertex.stage.entry || expand.entries.length !== 1)
+                throw new Error("geometry requires a single entry point per pre-raster shader module");
+            const layout = expand.geometry;
+            if (layout.input !== input || layout.layer || !viewports && layout.viewport_index)
+                throw new Error("unsupported geometry input topology, layer or viewport output");
+            if (viewports && (!layout.viewport_index || layout.output !== 2 || !fragment || fragment.bindings.length))
+                throw new Error("experimental viewport routing requires direct geometry ViewportIndex, triangle output and a resource-free fragment stage");
+            const [vertexGpu, geometryGpu] = await Promise.all([
+                this.geometryCompute(p, capture, "vx_xfb", vertex.stage), this.geometryCompute(p, expand, "vx_geometry"),
+            ]);
+            return { layout, own, viewports, capture: vertexGpu, expand: geometryGpu, sourceSlots: capture.xfb.slots,
+                sourceStride: capture.xfb.strides[0], topology: [0, 1, 3][layout.output], ...this.geometryOutput(layout, fragment) };
+        }
+
+        captureVertexRecords(p, shader, cull) {
+            const { desc: d, push } = p;
+            const own = this.device.limits.maxBindGroups - 1;
+            if (own < d.set_count || d.push_size && own === push || d.buffers.some(b => b.binding > 7))
+                throw new Error("unsupported vertex capture binding layout");
+            const words = [(own | 0x80000000 | (cull ? 0x40000000 : 0)) >>> 0, d.attributes.length];
+            for (const a of d.attributes) words.push(a.location, a.binding, a.format, a.offset);
+            words.push(d.buffers.length);
+            for (const b of d.buffers) words.push(b.binding, b.stride, Number(!!b.rate));
+            return this.translateXfb(shader, push, p.storage, words);
+        }
+
+        async geometryCompute(p, translation, entryPoint, stage) {
+            const own = this.device.limits.maxBindGroups - 1;
+            const groups = new Map(), sizes = new Map();
+            let storageCount = translation.xfb ? translation.xfb.slots.length + translation.xfb.buffers.length : 0;
+            if (p.desc.robust_fixed_buffers && translation.xfb?.slots.length)
+                throw new Error("vertex capture does not implement robust vertex-buffer access");
+            for (const [group, binding, kind, size] of translation.entries[0].bindings) {
+                if (group === own) throw new Error("captured stage uses its private resource group");
+                const push = group === p.push && binding === PUSH_BINDING;
+                if (p.desc.robust_fixed_buffers && !push && ["uniform", "storage", "storage-rw"].includes(kind))
+                    throw new Error("primitive expansion does not implement robust uniform/storage buffer access");
+                if (p.desc.robust_images && (kind.startsWith("texture") || kind === "storage-texture"))
+                    throw new Error("primitive expansion does not implement robust image access");
+                if (!groups.has(group)) groups.set(group, new Map());
+                groups.get(group).set(binding, kind);
+                if (size) sizes.set(group << 16 | binding, size);
+                if (kind === "storage" || kind === "storage-rw") storageCount++;
+            }
+            this.bindingSizes.set(groups, sizes);
+            const module = this.device.createShaderModule({ code: "diagnostic(off, derivative_uniformity);\n" + translation.wgsl });
+            const constants = stage ? this.stageState(translation, stage).constants : {};
+            const build = entryPoint => this.device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint, constants } });
+            const [gpu, indexedGpu] = await Promise.all([build(entryPoint),
+                translation.xfb && storageCount < this.device.limits.maxStorageBuffersPerShaderStage ? build("vx_xfb_indexed") : null]);
+            const state = { kind: "pipeline", groups, push: p.push };
+            const indexed = indexedGpu && { ...state, gpu: indexedGpu, bindGroups: new Map() };
+            return { ...state, gpu, indexed, bindGroups: new Map() };
+        }
+
+        async createCullGeometry(p, capture, fragment) {
+            if (capture.entries.length !== 1 || capture.entries[0].name !== p.vertexSource.stage.entry || !capture.cull)
+                throw new Error("CullDistance requires a single matching vertex entry point");
+            const own = this.device.limits.maxBindGroups - 1;
+            const stride = capture.xfb.strides[0] / 4;
+            const { offset, count } = capture.cull;
+            const outputs = capture.recordOutputs || capture.cull.outputs;
+            const layout = { input: 3, invocations: 1, list: 3, stride, outputs };
+            // Convert the input assembly into a triangle list, keeping Vulkan's
+            // winding and first vertex for odd strips and fans.
+            const triangle = triangleIndices(p.desc.topology);
+            const wgsl = `@group(${own}) @binding(960) var<uniform> params: vec4u;
+                @group(${own}) @binding(961) var<storage, read> source: array<u32>;
+                @group(${own}) @binding(962) var<storage, read_write> records: array<u32>;
+                @compute @workgroup_size(64) fn vx_cull(@builtin(global_invocation_id) id: vec3u) {
+                    if (id.x >= params.x) { return; }
+                    let first_vertex = (id.x / params.z) * params.y;
+                    let prim = id.x % params.z;
+                    let indices = (${triangle} + vec3u(first_vertex)) * ${stride}u;
+                    let first = id.x * ${stride * 3}u;
+                    var culled = false;
+                    for (var plane = 0u; plane < ${count}u; plane++) {
+                        let at = indices + vec3u(${offset}u + plane);
+                        if (bitcast<f32>(source[at.x]) < 0.0 && bitcast<f32>(source[at.y]) < 0.0 && bitcast<f32>(source[at.z]) < 0.0) {
+                            culled = true;
+                            break;
+                        }
+                    }
+                    for (var vertex = 0u; vertex < 3u; vertex++) {
+                        let pos = first + vertex * ${stride}u;
+                        if (culled) {
+                            records[pos] = 0x40000000u;
+                            records[pos + 1u] = 0x40000000u;
+                            records[pos + 2u] = 0x40000000u;
+                            records[pos + 3u] = 0x3f800000u;
+                        } else {
+                            for (var word = 0u; word < ${stride}u; word++) {
+                                records[pos + word] = source[indices[vertex] + word];
+                            }
+                        }
+                    }
+                }`;
+            const [vertexGpu, cullGpu] = await Promise.all([
+                this.geometryCompute(p, capture, "vx_xfb", p.vertexSource.stage),
+                this.geometryCompute(p, { entries: [{ bindings: [] }], wgsl }, "vx_cull"),
+            ]);
+            return { layout, own, capture: vertexGpu, expand: cullGpu, sourceSlots: capture.xfb.slots, sourceStride: stride * 4,
+                topology: 3, cull: true, ...this.geometryOutput(layout, fragment) };
+        }
+
+        async createPointGeometry(p, fragment, pointLocation) {
+            const { shader, stage } = p.vertexSource;
+            const capture = this.captureVertexRecords(p, shader, false);
+            if (capture.error) throw new Error(capture.error);
+            if (capture.entries.length !== 1 || capture.entries[0].name !== stage.entry)
+                throw new Error("expanded points require a single matching vertex entry point");
+            const own = this.device.limits.maxBindGroups - 1;
+            const sourceStride = capture.xfb.strides[0];
+            const pointOffset = sourceStride / 4;
+            const outputs = pointLocation >= 0 ? [...capture.recordOutputs, [pointLocation, "f", 2]] : capture.recordOutputs;
+            const layout = { input: 1, invocations: 1, list: 6, stride: pointOffset + (pointLocation >= 0 ? 2 : 0),
+                outputs, pointOffset, pointLocation };
+            const wgsl = global.V86VXPoints.pointShader(own, pointOffset, pointLocation >= 0);
+            const [vertexGpu, pointGpu] = await Promise.all([
+                this.geometryCompute(p, capture, "vx_xfb", stage),
+                this.geometryCompute(p, { entries: [{ bindings: [] }], wgsl }, "vx_points"),
+            ]);
+            return { layout, own, capture: vertexGpu, expand: pointGpu, sourceSlots: capture.xfb.slots, sourceStride,
+                topology: 3, largePoints: true, ...this.geometryOutput(layout, fragment) };
+        }
+
+        async createPolygonGeometry(p, fragment, largePoints, pointLocation) {
+            const { desc: d, vertexSource: vertex } = p;
+            const capture = this.captureVertexRecords(p, vertex.shader, false);
+            if (capture.error) throw new Error(capture.error);
+            if (capture.entries.length !== 1 || capture.entries[0].name !== vertex.stage.entry)
+                throw new Error("non-solid mode requires a single matching vertex entry point");
+            if (!global.V86VXPolygon) throw new Error("the VX polygon clipping module is unavailable");
+            const own = this.device.limits.maxBindGroups - 1;
+            const points = d.polygon === 2;
+            const stride = capture.xfb.strides[0] / 4;
+            const outputs = pointLocation >= 0 ? [...capture.recordOutputs, [pointLocation, "f", 2]] : capture.recordOutputs;
+            const layout = { input: 3, invocations: 1, list: points ? largePoints ? 54 : 9 : 18,
+                stride: stride + (pointLocation >= 0 ? 2 : 0), outputs, pointOffset: stride, pointLocation };
+            const output = this.geometryOutput(layout, fragment);
+            const wgsl = global.V86VXPolygon.polygonShader({ group: own, stride,
+                varyings: output.varyings.filter(v => v.location !== pointLocation), triangle: triangleIndices(d.topology),
+                points, largePoints, pointCoords: pointLocation >= 0, cull: d.cull || 0, front: d.front });
+            const [vertexGpu, polygonGpu] = await Promise.all([
+                this.geometryCompute(p, capture, "vx_xfb", vertex.stage),
+                this.geometryCompute(p, { entries: [{ bindings: [] }], wgsl }, "vx_polygon"),
+            ]);
+            return { layout, own, capture: vertexGpu, expand: polygonGpu, sourceSlots: capture.xfb.slots, sourceStride: stride * 4,
+                topology: largePoints ? 3 : points ? 0 : 1, polygon: true, largePoints, ...output };
+        }
+
+        geometryOutput(layout, fragment) {
+            const varyings = (fragment?.varyings || []).map(([location, width, mode, sampling]) => {
+                const output = layout.outputs.find(output => output[0] === location);
+                if (!output || output[2] < width) throw new Error("unmatched geometry output at location " + location);
+                return { location, kind: output[1], width, mode, sampling };
+            });
+            const formats = { f: "float32", i: "sint32", u: "uint32" };
+            const attributes = [{ shaderLocation: 0, offset: 0, format: "float32x4" }];
+            for (const [i, v] of varyings.entries()) {
+                const offset = v.location === layout.pointLocation ? layout.pointOffset : 8 + 4 * v.location;
+                attributes.push({ shaderLocation: i + 1, offset: offset * 4,
+                    format: formats[v.kind] + (v.width > 1 ? "x" + v.width : "") });
+            }
+            if (layout.viewport_index) attributes.push({ shaderLocation: varyings.length + 1, offset: 7 * 4, format: "uint32" });
+            const buffers = [{ arrayStride: layout.stride * 4, attributes }];
+            return { buffers, varyings, modules: new Map() };
+        }
+
+        geometryVertex(geometry, flags) {
+            let module = geometry.modules.get(flags);
+            if (!module) {
+                const scalar = { f: "f32", i: "i32", u: "u32" };
+                const type = v => v.width === 1 ? scalar[v.kind] : `vec${v.width}<${scalar[v.kind]}>`;
+                const qualifier = v => {
+                    const mode = ["", "perspective", "linear", "flat"][v.mode];
+                    const sampling = ["", "center", "centroid", "sample", "first", "either"][v.sampling];
+                    return mode ? `@interpolate(${mode}${sampling ? ", " + sampling : ""}) ` : "";
+                };
+                const members = geometry.varyings.map((v, i) => `    @location(${v.location}) ${qualifier(v)}v${i}: ${type(v)},`);
+                const params = geometry.varyings.map((v, i) => `, @location(${i + 1}) a${i}: ${type(v)}`);
+                const output = geometry.varyings.map((v, i) => `    o.v${i} = a${i};`);
+                const y = flags & TRANSLATE.KEEP ? "p.y" : "-p.y";
+                const z = flags & TRANSLATE.REVERSE_DEPTH ? "p.w - p.z" : "p.z";
+                const route = [];
+                if (geometry.viewports) {
+                    // The guest's instance ID was used during capture. This pass only reads records.
+                    params.push(`, @location(${geometry.varyings.length + 1}) viewport_index: u32`,
+                        ", @builtin(instance_index) vx_selected_viewport: u32");
+                    // Vulkan requires the same ViewportIndex at every vertex of a primitive.
+                    route.push("    if (viewport_index != vx_selected_viewport) { o.position = vec4f(2, 2, 2, 1); }");
+                }
+                const code = ["struct Output {", "    @builtin(position) position: vec4f,", ...members, "}",
+                    `@vertex fn vx_records(@location(0) p: vec4f${params.join("")}) -> Output {`,
+                    "    var o: Output;", `    o.position = vec4f(p.x, ${y}, ${z}, p.w);`, ...route, ...output, "    return o;", "}"].join("\n");
+                module = this.device.createShaderModule({ code });
+                geometry.modules.set(flags, module);
+            }
+            return { module, entryPoint: "vx_records" };
+        }
+
+        translateGeometry(shader, group, push, firstVertex) {
+            const naga = this.naga;
+            const input = naga.vx_alloc(shader.spirv.length);
+            let out;
+            try {
+                new Uint8Array(naga.memory.buffer, input, shader.spirv.length).set(shader.spirv);
+                out = naga.vx_translate_geometry(input, shader.spirv.length, group, 0, 0, Number(firstVertex), push, PUSH_BINDING);
+            } finally { naga.vx_free(input, shader.spirv.length); }
+            const length = new DataView(naga.memory.buffer).getUint32(out, true);
+            try {
+                return JSON.parse(new TextDecoder().decode(new Uint8Array(naga.memory.buffer, out + 4, length)));
+            } finally { naga.vx_free(out, length + 4); }
+        }
+
         /** a fragment stage that writes nothing */
         emptyFragment() {
-            if (!this.emptyFragmentModule) this.emptyFragmentModule = this.device.createShaderModule({ code: "@fragment fn fs() {}" });
+            if (!this.emptyFragmentModule) {
+                const code = "@fragment fn fs() {}";
+                this.emptyFragmentModule = this.device.createShaderModule({ code });
+                if (this.experimentalPreciseOcclusion) this.fragmentSources.set(this.emptyFragmentModule, code);
+            }
             return this.emptyFragmentModule;
         }
 
@@ -1904,22 +2820,117 @@
         // Passes
 
         /** a view of one mip and layer, for an attachment */
-        attachmentOf(id) {
+        attachmentOf(id, index = 0) {
             const v = this.objects.get(id);
             if (!v || v.kind !== "view") return null;
-            if (!v.attachment) v.attachment = this.view(v.texture.texture, { format: v.f.gpu, dimension: v.texture.volume ? "3d" : "2d",
-                baseMipLevel: v.baseMip, mipLevelCount: 1, baseArrayLayer: v.texture.volume ? 0 : v.baseLayer, arrayLayerCount: 1 });
+            if (index) {
+                const baseLayer = v.baseLayer + index;
+                const attachment = this.attachment(v.texture, v.baseMip, baseLayer, v.f.gpu);
+                return { ...v, baseLayer, attachment };
+            }
+            if (!v.attachment) v.attachment = this.attachment(v.texture, v.baseMip, v.baseLayer, v.f.gpu);
             return v;
         }
 
-        beginPass(d) {
+        rgba32Attachments(textures, color) {
+            return textures.map((texture, channel) => ({
+                view: texture.createView(), loadOp: color.load === 0 ? "load" : "clear", storeOp: "store",
+                clearValue: { r: f32(color.clear[channel]), g: 0, b: 0, a: 1 },
+            }));
+        }
+
+        resolveRgba32Pass(desc) {
+            for (const color of desc.colors) {
+                if (!color?.resolve) continue;
+                const source = this.objects.get(color.view), layers = source?.texture.rgba32Samples;
+                if (!layers) continue;
+                const index = desc.view_index || 0, target = this.attachmentOf(color.resolve, index);
+                if (!target || target.texture.width !== source.texture.width || target.texture.height !== source.texture.height)
+                    throw new Error("RGBA32Float multisample resolve requires matching image extents");
+                this.resolveRgba32(layers[source.baseLayer + index], target.attachment);
+            }
+        }
+
+        resolveRgba32(textures, target) {
+            let pipeline = this.pipelines.get("resolve-rgba32float");
+            if (!pipeline) {
+                const code = [
+                    "@group(0) @binding(0) var red: texture_multisampled_2d<f32>;",
+                    "@group(0) @binding(1) var green: texture_multisampled_2d<f32>;",
+                    "@group(0) @binding(2) var blue: texture_multisampled_2d<f32>;",
+                    "@group(0) @binding(3) var alpha: texture_multisampled_2d<f32>;",
+                    "fn average(t: texture_multisampled_2d<f32>, p: vec2i) -> f32 {",
+                    "    return 0.25 * textureLoad(t, p, 0).x + 0.25 * textureLoad(t, p, 1).x + 0.25 * textureLoad(t, p, 2).x + 0.25 * textureLoad(t, p, 3).x;",
+                    "}",
+                    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {",
+                    "    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);",
+                    "}",
+                    "@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {",
+                    "    let p = vec2i(position.xy);",
+                    "    return vec4f(average(red, p), average(green, p), average(blue, p), average(alpha, p));",
+                    "}",
+                ].join("\n");
+                const module = this.device.createShaderModule({ code });
+                pipeline = this.device.createRenderPipeline({ layout: "auto", vertex: { module, entryPoint: "vs" },
+                    fragment: { module, entryPoint: "fs", targets: [{ format: "rgba32float" }] } });
+                this.pipelines.set("resolve-rgba32float", pipeline);
+            }
+            const pass = this.encoder().beginRenderPass({ colorAttachments: [{ view: target, loadOp: "load", storeOp: "store" }] });
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+                entries: textures.map((texture, binding) => ({ binding, resource: texture.createView() })) }));
+            pass.draw(3);
+            pass.end();
+        }
+
+        async replayMultiview(desc, commands) {
+            const initial = this.state;
+            let groupVersion = initial.groupVersion;
+            try {
+                for (const [ordinal, index] of activeViews(desc.view_mask).entries()) {
+                    const prior = 1 << index;
+                    const colors = desc.colors.map(color => color && { ...color, load: color.prior_views & prior ? 0 : color.load, store: 0 });
+                    const depth = desc.depth && { ...desc.depth, store: 0, stencil_store: 0 };
+                    if (depth && depth.prior_views & prior) depth.load = depth.stencil_load = 0;
+                    this.state = { ...initial, groupVersion, graphics: initial.graphics?.views?.get(index) || initial.graphics,
+                        groups: initial.groups.map(group => new Map(group)), vertex: initial.vertex.slice(), push: initial.push.slice(),
+                        nullGroups: initial.nullGroups?.map(group => new Map(group)),
+                        raster: new Map(initial.raster), stencilOps: initial.stencilOps.slice(), vertexStrides: initial.vertexStrides.slice(),
+                        stencilMasks: initial.stencilMasks.slice(), stencilBack: initial.stencilBack.slice(),
+                        xfb: { ...initial.xfb, buffers: initial.xfb.buffers.slice(), written: initial.xfb.written.slice() } };
+                    this.beginPass({ ...desc, colors, depth, view_index: index });
+                    for (const [op, original] of commands) {
+                        let body = original;
+                        if (ordinal && (op === VX.BEGIN_QUERY || op === VX.END_QUERY)) {
+                            body = body.slice();
+                            body[1] += ordinal;
+                        }
+                        const result = this.command(op, body);
+                        if (result && result.then) await result;
+                    }
+                    this.command(VX.END_PASS, []);
+                    groupVersion = this.state.groupVersion;
+                }
+            } finally {
+                this.endPass();
+                this.passDesc = null;
+                this.state = initial;
+                initial.groupVersion = groupVersion;
+            }
+        }
+
+        beginPass(d, counter = null) {
             this.endPasses();
             // (a capture's compute pass ends it, and it begins again: resumePass)
             this.passDesc = d;
             const colorFormats = [];
-            const colorAttachments = d.colors.map((c, i) => {
+            const rgba32Color = d.colors.find(color => color && this.objects.get(color.view)?.texture.rgba32Samples);
+            if (rgba32Color && d.colors.length !== 1) throw new Error("RGBA32Float multisampling requires one color attachment");
+            const rgba32View = rgba32Color && this.objects.get(rgba32Color.view);
+            const rgba32Layer = rgba32View && rgba32View.texture.rgba32Samples[rgba32View.baseLayer + (d.view_index || 0)];
+            const colorAttachments = rgba32Layer ? this.rgba32Attachments(rgba32Layer, rgba32Color) : d.colors.map((c, i) => {
                 if (!c) return null;
-                const v = this.attachmentOf(c.view);
+                const v = this.attachmentOf(c.view, d.view_index);
                 if (!v) return null;
                 const f = v.f;
                 colorFormats[i] = f.gpu;
@@ -1927,43 +2938,70 @@
                 if (f.packed === R5G6B5) value[3] = 1;
                 const a = { view: v.attachment, loadOp: c.load === 0 ? "load" : "clear", storeOp: c.store === 1 ? "discard" : "store",
                     clearValue: { r: value[0], g: value[1], b: value[2], a: value[3] } };
-                const resolve = c.resolve ? this.attachmentOf(c.resolve) : null;
+                const resolve = c.resolve ? this.attachmentOf(c.resolve, d.view_index) : null;
                 if (resolve) a.resolveTarget = resolve.attachment;
                 // (a slice of a 3D image: Vulkan's 2D view of it)
                 if (v.texture.volume) a.depthSlice = v.baseLayer;
                 return a;
             });
+            if (rgba32Color) colorFormats.push("r32float", "r32float", "r32float", "r32float");
             const descriptor = { colorAttachments };
-            if (!colorAttachments.some(a => a) && !(d.depth && this.attachmentOf(d.depth.view))) {
+            if (!colorAttachments.some(a => a) && !(d.depth && this.attachmentOf(d.depth.view, d.view_index))) {
                 // no attachments: the pipelines' placeholder (see createPipeline)
                 colorAttachments.splice(0, colorAttachments.length, { view: this.placeholder(d.width, d.height), loadOp: "clear", storeOp: "discard" });
                 colorFormats.splice(0, colorFormats.length, PLACEHOLDER_FORMAT);
             }
             let depthFormat = "";
             if (d.depth) {
-                const v = this.attachmentOf(d.depth.view);
+                const v = this.attachmentOf(d.depth.view, d.view_index);
                 if (v) {
                     depthFormat = v.texture.f.gpu;
                     const ds = { view: v.attachment };
-                    if (v.texture.f.hasDepth) Object.assign(ds, { depthLoadOp: d.depth.load === 0 ? "load" : "clear", depthClearValue: d.depth.clear_depth,
-                        depthStoreOp: d.depth.store === 1 && !d.depth.resolve ? "discard" : "store" });
-                    if (v.texture.f.hasStencil) Object.assign(ds, { stencilLoadOp: d.depth.stencil_load === 0 ? "load" : "clear",
-                        stencilClearValue: d.depth.clear_stencil, stencilStoreOp: d.depth.stencil_store === 1 && !d.depth.resolve ? "discard" : "store" });
+                    if (v.texture.f.hasDepth) {
+                        if (d.depth.depth_read_only) ds.depthReadOnly = true;
+                        else Object.assign(ds, { depthLoadOp: d.depth.load === 0 ? "load" : "clear", depthClearValue: d.depth.clear_depth,
+                            depthStoreOp: d.depth.store === 1 && !d.depth.resolve ? "discard" : "store" });
+                    }
+                    if (v.texture.f.hasStencil) {
+                        if (d.depth.stencil_read_only) ds.stencilReadOnly = true;
+                        else Object.assign(ds, { stencilLoadOp: d.depth.stencil_load === 0 ? "load" : "clear",
+                            stencilClearValue: d.depth.clear_stencil, stencilStoreOp: d.depth.stencil_store === 1 && !d.depth.resolve ? "discard" : "store" });
+                    }
                     descriptor.depthStencilAttachment = ds;
                 }
             }
             const queries = d.occlusion ? this.objects.get(d.occlusion) : null;
-            if (queries && queries.querySet) descriptor.occlusionQuerySet = queries.querySet;
-            this.pass = this.encoder().beginRenderPass(descriptor);
-            this.activeQuery = -1;
             const first = d.colors.find(c => c) || d.depth;
             const firstView = first && this.objects.get(first.view);
             this.passInfo = { colors: d.colors, depth: d.depth, samples: firstView && firstView.texture ? firstView.texture.samples : 1,
                 occlusion: queries && queries.querySet ? d.occlusion : 0 };
-            this.passAttachments = attachmentState(Array.from(colorFormats, f => f || null), depthFormat, this.passInfo.samples > 1 ? 4 : 1);
+            const samples = this.passInfo.samples > 1 ? 4 : 1;
+            this.preciseOcclusion = null;
+            if (d.precise_occlusion) {
+                if (!this.experimentalPreciseOcclusion || !PreciseOcclusionCounter || !this.passInfo.occlusion || rgba32Color)
+                    throw new PreciseOcclusionError("precise occlusion pass is disabled or unsupported");
+                const occupied = Array.from(colorAttachments, (_, i) => colorFormats[i] || null);
+                const width = firstView ? Math.max(1, firstView.texture.width >> firstView.baseMip) : d.width;
+                const height = firstView ? Math.max(1, firstView.texture.height >> firstView.baseMip) : d.height;
+                this.preciseOcclusion = counter || new PreciseOcclusionCounter(this, occupied, width, height, samples);
+                // The query can split a physical pass. Keep all application
+                // attachments live so its continuation loads the same values.
+                for (const color of colorAttachments) if (color) color.storeOp = "store";
+                const depth = descriptor.depthStencilAttachment;
+                if (depth?.depthStoreOp) depth.depthStoreOp = "store";
+                if (depth?.stencilStoreOp) depth.stencilStoreOp = "store";
+                colorAttachments.push(this.preciseOcclusion.attachment());
+            } else if (queries?.querySet) descriptor.occlusionQuerySet = queries.querySet;
+            this.pass = this.encoder().beginRenderPass(descriptor);
+            this.activeQuery = -1;
+            this.passAttachments = attachmentState(Array.from(colorFormats, f => f || null), depthFormat, samples);
             // (the textures attached: a draw that samples one reads a copy, attachmentCopies)
             this.passTextures = new Set([...d.colors.flatMap(c => c ? [c.view, c.resolve] : []), d.depth && d.depth.view]
-                .map(id => id && this.objects.get(id)).filter(v => v && v.kind === "view").map(v => v.texture.texture));
+                .map(id => id && this.objects.get(id)).filter(v => v && v.kind === "view")
+                .flatMap(v => {
+                    const layer = v.baseLayer + (d.view_index || 0);
+                    return v.texture.rgba32Samples?.[layer] || [v.texture.layerTextures?.[layer] || v.texture.texture];
+                }));
             this.state.passWidth = d.width;
             this.state.passHeight = d.height;
             this.state.pipelineApplied = false;
@@ -1975,7 +3013,10 @@
             if (this.pass) {
                 this.pass.end();
                 this.pass = null;
+                const updates = this.passUpdates.splice(0);
+                for (const update of updates) this.updateBuffer(update);
                 this.resolveQueries();
+                this.preciseOcclusion?.reduce();
                 // (what it drew into: written)
                 if (this.passTextures) for (const texture of this.passTextures) this.touch(texture);
             }
@@ -1991,7 +3032,70 @@
                 const w = b.subarray(2 + i * 8, 10 + i * 8);
                 descriptors.set(w[0] * 1024 + w[1], { type: w[2], rid: w[3], sampler: w[4], offset: w[5] + w[6] * 0x100000000, size: w[7] });
             }
+            const nullResources = [];
+            for (const [key, d] of descriptors) {
+                if (!d.rid && (d.type >= 6 && d.type <= 9 || [1, 2, 3, 10].includes(d.type))) nullResources.push(Math.floor(key / 1024));
+            }
+            this.state.nullGroups ??= [new Map(), new Map()];
+            if (nullResources.length) this.state.nullGroups[point].set(group, nullResources);
+            else this.state.nullGroups[point].delete(group);
             this.state.groups[point].set(group, { version: ++this.state.groupVersion, descriptors });
+        }
+
+        nullResourceShader(shader, pairs) {
+            const naga = this.naga;
+            const input = naga.vx_alloc(shader.spirv.length);
+            const list = naga.vx_alloc(pairs.length * 4);
+            try {
+                new Uint8Array(naga.memory.buffer, input, shader.spirv.length).set(shader.spirv);
+                new Uint32Array(naga.memory.buffer, list, pairs.length).set(pairs);
+                const out = naga.vx_null_resources(input, shader.spirv.length / 4, list, pairs.length / 2);
+                if (!out) return shader;
+                const header = new DataView(naga.memory.buffer).getUint32(out, true), size = header & 0x7fffffff;
+                try {
+                    const bytes = new Uint8Array(naga.memory.buffer, out + 4, size);
+                    if (header >>> 31) throw new Error("null descriptor: " + new TextDecoder().decode(bytes));
+                    return { spirv: bytes.slice(), translations: new Map() };
+                } finally { naga.vx_free(out, size + 4); }
+            } finally { naga.vx_free(list, pairs.length * 4); naga.vx_free(input, shader.spirv.length); }
+        }
+
+        // Select the shader before compiling the first draw or dispatch on
+        // a device that allows null descriptors. This removes null resource
+        // operations before Naga or WebGPU sees them.
+        async withResourcePipeline(p, point, run) {
+            const groups = this.state.nullGroups?.[point] || [];
+            const pairs = [...groups].sort(([a], [b]) => a - b)
+                .flatMap(([group, slots]) => [...new Set(slots)].sort((a,b) => a-b).flatMap(binding => [group, binding]));
+            const key = pairs.join(",");
+            const variants = p.nullVariants ??= new Map();
+            let q = variants.get(key);
+            if (!q) {
+                if (p.serialLimit) throw new Error("null resources in serial compute");
+                const sources = p.deferredSources || p.stageSources.map(s => s.shader);
+                if (pairs.length) await this.loadNaga();
+                const stages = pairs.length ? sources.map(shader => this.nullResourceShader(shader, pairs)) : sources;
+                if (!point && p.desc.experimental_helper_query && stages.some((shader, i) => shader !== sources[i]))
+                    throw new Error("helper query does not implement null shader descriptors");
+                if (!point && stages.some((shader, i) => shader !== sources[i] && p.desc.stages[i].stage !== 16) &&
+                    (p.desc.experimental_large_points || p.desc.polygon || p.desc.stages.some((stage, i) => stage.stage === 8 ||
+                        stage.stage === 1 && usesCullDistance(sources[i]))))
+                    throw new Error("primitive expansion does not implement null pre-raster descriptors");
+                q = p.gpu && stages.every((shader, i) => shader === sources[i]) ? p :
+                    await this.createPipeline(null, p.desc, stages);
+                if (!q.gpu) throw new Error("resource pipeline: " + q.error);
+                // This is a performance cache. Eviction does not discard guest state.
+                if (variants.size >= 32) variants.delete(variants.keys().next().value);
+                variants.set(key, q);
+            }
+            const field = point ? "compute" : "graphics";
+            this.state[field] = q;
+            if (!point) this.state.pipelineApplied = false;
+            try { return run(); }
+            finally {
+                this.state[field] = p;
+                if (!point) this.state.pipelineApplied = false;
+            }
         }
 
         logicalDescriptor(point, key) {
@@ -2087,25 +3191,47 @@
          * become copies (WebGPU allows no other use of a buffer a dispatch
          * writes; Vulkan's bindings of one memory's other ranges may)
          */
-        bindGroup(p, point, group, writable) {
+        bindGroup(p, point, group, writable, helperScratch, uniformShadows) {
             const used = p.groups.get(group);
             if (!used) return null;
             const isPush = group === p.push;
             const mapping = this.descriptorMappings.get(p.groups);
             const contents = this.state.groups[point].get(group);
+            const sizes = this.bindingSizes.get(p.groups);
             const aliased = writable && [...used].some(([binding, kind]) => {
                 const d = (kind === "uniform" || kind === "storage") && this.boundDescriptor(p, point, group, binding);
                 const m = d && this.memory(d.rid);
                 return m && writable.has(m.buffer);
             });
+            // WebGPU requires the entire typed uniform binding. A compute
+            // dispatch can copy a short Vulkan range into a zeroed block.
+            // Refresh it each time because the source may have GPU writes.
+            const robustBuffers = p.desc?.robust_fixed_buffers;
+            const isUniform = (kind, d) => kind === "uniform" ||
+                robustBuffers && kind === "storage" && (d?.type === 6 || d?.type === 8);
+            const shortUniform = point === 1 && !p.serialLimit && [...used].some(([binding, kind]) => {
+                const least = sizes?.get(group << 16 | binding) || 0;
+                const d = this.boundDescriptor(p, point, group, binding);
+                return d && isUniform(kind, d) && d.size < least;
+            });
             const key = (mapping ? this.state.groupVersion : contents ? contents.version : 0) +
                 (isPush ? ":" + this.state.pushOffset : "") + ":" + (this.swizzleEpoch || 0);
             let bg = p.bindGroups.get(group);
-            const substituted = !!this.substitutes || !!(mapping && isPush && mapping.size);
+            const useHelperScratch = helperScratch && isPush && used.has(HELPER_QUERY_BINDING);
+            const substituted = shortUniform || !!this.substitutes || !!(mapping && isPush && mapping.size) ||
+                useHelperScratch || !!uniformShadows;
             if (bg && bg.key === key && !aliased && !substituted) return bg.group;
             const entries = [];
-            const sizes = this.bindingSizes.get(p.groups);
             for (const [binding, kind] of used) {
+                const shadow = uniformShadows?.get(group << 16 | binding);
+                if (shadow) {
+                    entries.push({ binding, resource: { buffer: shadow } });
+                    continue;
+                }
+                if (useHelperScratch && binding === HELPER_QUERY_BINDING) {
+                    entries.push({ binding, resource: { buffer: helperScratch } });
+                    continue;
+                }
                 if (isPush && binding === PUSH_BINDING) {
                     const resource = mapping ? { buffer: mapping.buffer, size: mapping.size } :
                         { buffer: this.pushBuffer, offset: this.state.pushOffset, size: 256 };
@@ -2123,10 +3249,17 @@
                 if (kind === "uniform" || kind === "storage" || kind === "storage-rw") {
                     const m = this.memory(d.rid);
                     if (!m) return null;
-                    let size = Math.min(d.size, m.buffer.size - d.offset);
+                    const range = robustBuffers ? align(d.size, isUniform(kind, d) ? 16 : 4) : d.size;
+                    let size = Math.min(range, m.buffer.size - d.offset);
                     // (a range smaller than the shader's block, as std140's padding at its end may leave it:
                     // Vulkan reads what the shader reads, WebGPU wants the whole block; the memory after it)
                     const least = sizes && sizes.get(group << 16 | binding) || 0;
+                    if (shortUniform && isUniform(kind, d) && size >= 0 && size < least && size % 4 === 0 && d.offset % 4 === 0) {
+                        const buffer = this.scratch(least, (kind === "uniform" ? BUFFER.UNIFORM : BUFFER.STORAGE) | BUFFER.COPY_DST);
+                        if (size) this.encoder().copyBufferToBuffer(m.buffer, d.offset, buffer, 0, size);
+                        entries.push({ binding, resource: { buffer, size: least } });
+                        continue;
+                    }
                     if (size < least) {
                         if (m.buffer.size - d.offset >= least) size = least;
                         else this.warn("binding-size", "a buffer bound smaller than the shader's block, at the end of its memory (not done)");
@@ -2147,16 +3280,64 @@
                 if (kind === "storage-texture") this.touch(v.texture.texture);
                 const mode = copyMode(v, kind), swizzled = mode && v[mode] ? v[mode].view : null;
                 // (a texture of the render pass this binds into, not copied: WebGPU would drop the batch)
-                if (point === 0 && this.pass && !copy && !swizzled && this.passTextures && this.passTextures.has(v.texture.texture)) {
+                if (point === 0 && this.pass && !copy && !swizzled && this.attachmentConflict(v)) {
                     this.warn("feedback:" + group + ":" + binding + ":" + kind, "a draw samples a texture of its own pass, not copied (group " + group +
                         " binding " + binding + " " + kind + ", " + v.f.gpu + " " + v.texture.width + "x" + v.texture.height + ")");
                 }
-                entries.push({ binding, resource: copy || (kind === "storage-texture" ? this.singleMip(v) : /-faces$/.test(kind) ? this.facesView(v) :
-                    swizzled || v.view) });
+                let view = swizzled || v.view;
+                const viewIndex = this.passDesc?.view_index;
+                if (d.type === 10 && viewIndex !== undefined && !copy && !swizzled && !v.texture.rgba32Samples) {
+                    // An input attachment in a multiview shader reads the subpass's current view layer.
+                    const layer = v.baseLayer + viewIndex;
+                    const texture = v.texture.layerTextures?.[layer] || v.texture.texture;
+                    view = this.view(texture, { ...v.descriptor, dimension: "2d", arrayLayerCount: 1,
+                        baseArrayLayer: v.texture.layerTextures ? 0 : layer });
+                }
+                entries.push({ binding, resource: copy || (kind === "storage-texture" ? this.singleMip(v) : /-faces$/.test(kind) ? this.facesView(v) : view) });
             }
             const created = this.device.createBindGroup({ layout: p.gpu.getBindGroupLayout(group), entries });
             if (!aliased && !substituted) p.bindGroups.set(group, { key, group: created });
             return created;
+        }
+
+        /**
+         * A Vulkan uniform range can end inside a typed WebGPU block. Copy
+         * the allowed bytes before the draw and bind a zero-padded block.
+         */
+        graphicsUniformShadows(p) {
+            if (!this.pass || !p?.gpu || !p.desc.robust_fixed_buffers) return null;
+            const sizes = this.bindingSizes.get(p.groups);
+            if (!sizes) return null;
+            const copies = [];
+            for (const [group, bindings] of p.groups) {
+                for (const [binding, kind] of bindings) {
+                    const key = group << 16 | binding, least = sizes.get(key) || 0;
+                    if (!least || kind !== "uniform" && kind !== "storage") continue;
+                    const d = this.boundDescriptor(p, 0, group, binding);
+                    if (!d || d.type !== 6 && d.type !== 8) continue;
+                    const memory = this.memory(d.rid);
+                    if (!memory) continue;
+                    const size = Math.min(align(d.size, 16), memory.buffer.size - d.offset);
+                    if (size >= least) continue;
+                    if (size < 0 || size % 4 || d.offset % 4)
+                        throw new Error("short graphics uniform range is not word aligned");
+                    copies.push({ key, kind, least, size, memory, offset: d.offset });
+                }
+            }
+            if (!copies.length) return null;
+            const { colors, depth } = this.passDesc;
+            if (this.activeQuery >= 0 || colors.some(c => c && (c.store === 1 || c.resolve)) ||
+                depth && (depth.store === 1 || depth.stencil_store === 1 || depth.resolve))
+                throw new Error("short graphics uniform range requires preserved attachments without active native queries");
+            this.endPass();
+            const encoder = this.encoder(), shadows = new Map();
+            for (const { key, kind, least, size, memory, offset } of copies) {
+                const buffer = this.scratch(least, (kind === "uniform" ? BUFFER.UNIFORM : BUFFER.STORAGE) | BUFFER.COPY_DST);
+                if (size) encoder.copyBufferToBuffer(memory.buffer, offset, buffer, 0, size);
+                shadows.set(key, buffer);
+            }
+            this.resumePass();
+            return shadows;
         }
 
         /** A cube view's faces as a 2D array (integer cubes, which vx_naga's cubes.rs loads from) */
@@ -2186,6 +3367,8 @@
          * layout's bind group layouts.
          */
         vertexVariant(p, flags) {
+            if (p.geometry) return this.variant(p, "geometry-position:" + flags, d => ({ ...d,
+                vertex: { ...d.vertex, ...this.geometryVertex(p.geometry, flags) } }));
             p.vertexVariants = p.vertexVariants || new Map();
             if (p.vertexVariants.has(flags)) return p.vertexVariants.get(flags);
             let v = null;
@@ -2205,26 +3388,43 @@
             return v;
         }
 
-        /**
-         * The address modes of the samplers bound with a pipeline's integer
-         * images (their samples are fetches, vx_naga's intsample.rs), where
-         * one is not clamp to edge: [group << 16 | binding, modes] pairs
-         */
-        intWraps(p, point) {
-            if (!p.intsamples || !p.intsamples.length) return [];
+        /** The modes needed by integer texture loads or experimental mirror-clamp sampling. */
+        samplerWraps(p, point) {
             const wraps = [];
-            for (const key of p.intsamples) {
-                const contents = this.state.groups[point].get(key >>> 16);
-                const d = contents && contents.descriptors.get(descriptorKey(key & 0xFFFF));
+            for (const key of p.intsamples || []) {
+                const d = this.logicalDescriptor(point, key);
                 const s = d && this.objects.get(d.sampler);
                 if (s && s.kind === "sampler" && [0, 4, 8].some(shift => (s.wrap >> shift & 15) < 2)) wraps.push([key, s.wrap]);
+            }
+            for (const key of p.mirrorSamplers || []) {
+                const d = this.logicalDescriptor(point, key);
+                const s = d && this.objects.get(d.sampler || d.rid);
+                if (s?.mirrorClamp && [0, 4, 8].some(shift => (s.wrap >> shift & 15) === 4))
+                    wraps.push([key | MIRROR_SAMPLER, s.wrap]);
+            }
+            const mapping = this.descriptorMappings.get(p.groups);
+            for (const [group, bindings] of p.groups) {
+                for (const [binding, kind] of bindings) {
+                    if (kind !== "texture" && kind !== "texture-unfilterable") continue;
+                    const d = this.boundDescriptor(p, point, group, binding);
+                    const s = d?.type === 1 && this.objects.get(d.sampler);
+                    if (s?.border === undefined) continue;
+                    const host = group << 16 | binding;
+                    const key = mapping ? mapping.hostToLogical.get(host) : host;
+                    if (key === undefined) continue;
+                    wraps.push([key, s.wrap]);
+                    const rgb = s.border >= 4 ? 0x3f800000 : 0;
+                    const alpha = s.border >= 2 ? 0x3f800000 : 0;
+                    for (let channel = 0; channel < 4; channel++)
+                        wraps.push([(key | BORDER_COLOR | channel << 24) >>> 0, channel === 3 ? alpha : rgb]);
+                }
             }
             return wraps;
         }
 
         /**
-         * A render pipeline whose stages are translated again with integer
-         * images' address modes (`wraps`, intWraps) and the vertex shader's
+         * A render pipeline whose stages are translated again with its
+         * sampler address modes (`wraps`, samplerWraps) and the vertex shader's
          * `flags` (vertexVariant's): made at the first draw with them, its own
          * bind groups (an automatic layout)
          */
@@ -2246,7 +3446,7 @@
                 v = { kind: "pipeline", desc: p.desc, groups: p.groups, push: p.push, gpu: this.device.createRenderPipeline(descriptor), bindGroups: new Map(),
                     error: null, descriptor };
             } catch (error) {
-                this.warn("wrap-variant:" + error.message, "a pipeline's variant for its integer images' address modes failed: " + error.message);
+                this.warn("wrap-variant:" + error.message, "a pipeline's variant for its sampler address modes failed: " + error.message);
             }
             p.wrapVariants.set(key, v);
             return v;
@@ -2259,14 +3459,14 @@
             if (p.wrapVariants.has(key)) return p.wrapVariants.get(key);
             let v = null;
             try {
-                const { shader, stage } = p.stageSources[0];
-                const t = this.pipelineTranslation(p, shader, stage, 0, wraps);
+                const { shader, stage, flags } = p.stageSources[0];
+                const t = this.pipelineTranslation(p, shader, stage, flags, wraps);
                 if (t.error) throw new Error("shader: " + t.error);
                 const st = this.stageState(t, stage);
                 v = { kind: "pipeline", desc: p.desc, groups: p.groups, push: p.push, bindGroups: new Map(), error: null,
                     gpu: this.device.createComputePipeline({ layout: "auto", compute: { module: st.module, entryPoint: st.entryPoint, constants: st.constants } }) };
             } catch (error) {
-                this.warn("wrap-variant:" + error.message, "a pipeline's variant for its integer images' address modes failed: " + error.message);
+                this.warn("wrap-variant:" + error.message, "a pipeline's variant for its sampler address modes failed: " + error.message);
             }
             p.wrapVariants.set(key, v);
             return v;
@@ -2305,6 +3505,63 @@
             return v;
         }
 
+        /** WebGPU bakes these Vulkan dynamic states into the render pipeline. */
+        rasterVariant(q, p, topology, cull, front, stencil) {
+            const s = this.state, d = p.desc, z = d.depth;
+            const dynamic = (state, fixed) => d.dynamic.includes(state) ? s.raster.get(state) ?? fixed : fixed;
+            const primitive = Object.assign({}, q.descriptor.primitive, {
+                topology: topology === 5 ? "triangle-list" : TOPOLOGY[topology],
+                cullMode: cull === 1 ? "front" : cull === 2 ? "back" : "none",
+                frontFace: front ? "cw" : "ccw",
+            });
+            if (!primitive.topology) primitive.topology = q.descriptor.primitive.topology;
+            let depthStencil = q.descriptor.depthStencil;
+            if (depthStencil && z && !d.discard) {
+                depthStencil = Object.assign({}, depthStencil);
+                const test = dynamic(DYNAMIC.DEPTH_TEST, z.test);
+                depthStencil.depthWriteEnabled = !!(test && dynamic(DYNAMIC.DEPTH_WRITE, z.write));
+                depthStencil.depthCompare = test ? COMPARE[dynamic(DYNAMIC.DEPTH_COMPARE, z.compare)] : "always";
+                if (depthStencil.stencilFront) {
+                    const face = (fixed, i) => {
+                        if (!stencil || !fixed) return {};
+                        const ops = d.dynamic.includes(DYNAMIC.STENCIL_OP) && s.stencilOps[i];
+                        return ops || { compare: COMPARE[fixed.compare], failOp: STENCIL_OP[fixed.fail],
+                            depthFailOp: STENCIL_OP[fixed.depth_fail], passOp: STENCIL_OP[fixed.pass] };
+                    };
+                    depthStencil.stencilFront = face(z.front, 0);
+                    depthStencil.stencilBack = face(z.back, 1);
+                    depthStencil.stencilReadMask = stencil && z.front ? z.front.read_mask : 0xFFFFFFFF;
+                    depthStencil.stencilWriteMask = stencil && z.front ? z.front.write_mask : 0;
+                }
+                if (topology >= 3 && dynamic(DYNAMIC.DEPTH_BIAS, !!d.depth_bias)) {
+                    const fixed = d.depth_bias_values || d.depth_bias;
+                    const [constant, clamp, slope] = d.dynamic.includes(3) && s.depthBias ||
+                        [fixed?.constant || 0, fixed?.clamp || 0, fixed?.slope || 0];
+                    Object.assign(depthStencil, { depthBias: Math.round(constant), depthBiasSlopeScale: slope, depthBiasClamp: clamp });
+                } else {
+                    delete depthStencil.depthBias;
+                    delete depthStencil.depthBiasSlopeScale;
+                    delete depthStencil.depthBiasClamp;
+                }
+            }
+            const key = JSON.stringify([primitive, depthStencil]);
+            if (key === JSON.stringify([q.descriptor.primitive, q.descriptor.depthStencil])) return q;
+            return this.variant(q, key, desc => Object.assign(desc, { primitive, depthStencil }));
+        }
+
+        drawVertexLayout(p) {
+            if (!p.desc.dynamic.includes(DYNAMIC.STRIDE)) return p.vertexLayout;
+            const strides = p.desc.buffers.map(b => this.state.vertexStrides[b.binding] ?? b.stride);
+            if (strides.every((stride, i) => stride === p.desc.buffers[i].stride)) return p.vertexLayout;
+            const key = strides.join(",");
+            p.dynamicVertexLayouts = p.dynamicVertexLayouts || new Map();
+            if (!p.dynamicVertexLayouts.has(key)) {
+                const buffers = p.desc.buffers.map((b, i) => Object.assign({}, b, { stride: strides[i] }));
+                p.dynamicVertexLayouts.set(key, this.vertexLayout(Object.assign({}, p.desc, { buffers })));
+            }
+            return p.dynamicVertexLayouts.get(key);
+        }
+
         /**
          * A pipeline's vertex input as WebGPU's buffers: Vulkan's bindings at
          * their slots (`buffers`, `native`), and packed (`packed`, `fields`,
@@ -2328,15 +3585,16 @@
                 if (!f || !f[2]) { this.warn("vertex-format" + a.format, "vertex format " + a.format + " is not done"); continue; }
                 if (!b) continue;
                 const bytes = vertexFormatBytes(f[2]);
-                if (a.offset % Math.min(4, bytes) || b.stride && a.offset + bytes > b.stride) native = false;
-                attributes.push({ a, b, format: f[2], bytes });
+                const scaledBits = f[5] || 0;
+                if (scaledBits || a.offset % Math.min(4, bytes) || b.stride && a.offset + bytes > b.stride) native = false;
+                attributes.push({ a, b, format: f[2], bytes, scaledBits, sourceBytes: scaledBits ? f[3] : bytes });
                 if (buffers[a.binding]) buffers[a.binding].attributes.push({ format: f[2], offset: a.offset, shaderLocation: a.location });
             }
             const slots = [[], [], []], strides = [0, 0, 0], fields = [];
-            for (const { a, b, format, bytes } of attributes) {
+            for (const { a, b, format, bytes, scaledBits, sourceBytes } of attributes) {
                 const slot = b.stride === 0 ? 0 : b.rate ? 2 : 1;
                 slots[slot].push({ format, offset: strides[slot], shaderLocation: a.location });
-                fields.push({ slot, offset: strides[slot], binding: a.binding, from: a.offset, stride: b.stride, bytes });
+                fields.push({ slot, offset: strides[slot], binding: a.binding, from: a.offset, stride: b.stride, bytes, scaledBits, sourceBytes });
                 strides[slot] += align(bytes, 4);
             }
             const packed = slots.map((list, slot) => list.length ? { arrayStride: slot ? strides[slot] : 0, stepMode: slot === 2 ? "instance" : "vertex",
@@ -2354,8 +3612,8 @@
          * vertex and instance indices are kept); for indexed and indirect
          * draws, as many as the bound buffers have (up to PACKED_ROWS)
          */
-        packVertices(p, kind, b) {
-            const layout = p.vertexLayout, s = this.state;
+        packVertices(p, kind, b, layout) {
+            const s = this.state;
             if (!layout || layout.native && !p.desc.buffers.some(x => s.vertex[x.binding] && s.vertex[x.binding].offset % 4)) return null;
             const bound = f => {
                 const v = s.vertex[f.binding], m = v && this.memory(v.memory);
@@ -2363,8 +3621,8 @@
             };
             const available = f => {
                 const x = bound(f);
-                if (!x || x.size < f.from + f.bytes) return 0;
-                return f.stride ? Math.floor((x.size - f.from - f.bytes) / f.stride) + 1 : 1;
+                if (!x || x.size < f.from + f.sourceBytes) return 0;
+                return f.stride ? Math.floor((x.size - f.from - f.sourceBytes) / f.stride) + 1 : 1;
             };
             const rows = [1, kind === 0 ? b[2] + b[0] : 0, kind === 0 ? b[3] + b[1] : kind === 1 ? b[4] + b[1] : 0];
             for (const f of layout.fields) {
@@ -2379,12 +3637,61 @@
             for (const f of layout.fields) {
                 const x = bound(f), dst = buffers[f.slot], n = Math.min(rows[f.slot], available(f));
                 if (!x || !dst || !n) continue;
-                const from = f.stride || f.bytes, to = layout.strides[f.slot] || 4;
-                this.repack(x.m.buffer, { offset: x.v.offset + f.from, pitch: from, image: from * n }, dst, { offset: f.offset, pitch: to, image: to * n }, f.bytes, n, 1);
+                const from = f.stride || f.sourceBytes, to = layout.strides[f.slot] || 4;
+                const source = { offset: x.v.offset + f.from, pitch: from, image: from * n };
+                if (f.scaledBits) this.packScaledVertices(x.m.buffer, source, dst, f, to, n);
+                else this.repack(x.m.buffer, source, dst, { offset: f.offset, pitch: to, image: to * n }, f.bytes, n, 1);
             }
             this.stats.packedDraws = (this.stats.packedDraws || 0) + 1;
             if (resume) this.resumePass();
             return { buffers, variant: layout.native };
+        }
+
+        /** Scale integer components to their numeric float values, without normalizing. */
+        packScaledVertices(source, from, destination, field, to, rows) {
+            const alignment = this.device.limits.minStorageBufferOffsetAlignment;
+            const start = Math.floor(from.offset / alignment) * alignment;
+            const sourceBytes = align(from.offset - start + (rows - 1) * from.pitch + field.sourceBytes, 4);
+            const limit = this.device.limits.maxStorageBufferBindingSize;
+            if (sourceBytes > limit || destination.size > limit)
+                throw new Error("scaled vertex repack exceeds the WebGPU storage range");
+            if (!this.scaledVertexPacker) {
+                const code = `struct Params {
+                    start: u32, stride: u32, out_start: u32, out_stride: u32,
+                    rows: u32, components: u32, bytes: u32, is_signed: u32,
+                }
+                @group(0) @binding(0) var<uniform> p: Params;
+                @group(0) @binding(1) var<storage, read> src_data: array<u32>;
+                @group(0) @binding(2) var<storage, read_write> dst_data: array<f32>;
+                fn read_byte(a: u32) -> u32 { return (src_data[a / 4u] >> (8u * (a % 4u))) & 255u; }
+                @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+                    if (id.x >= p.rows) { return; }
+                    for (var c = 0u; c < p.components; c++) {
+                        let at = p.start + id.x * p.stride + c * p.bytes;
+                        var value = read_byte(at);
+                        if (p.bytes == 2u) { value |= read_byte(at + 1u) << 8u; }
+                        let shift = 32u - 8u * p.bytes;
+                        dst_data[p.out_start + id.x * p.out_stride + c] =
+                            select(f32(value), f32(bitcast<i32>(value << shift) >> shift), p.is_signed != 0u);
+                    }
+                }`;
+                const module = this.device.createShaderModule({ code });
+                this.scaledVertexPacker = this.device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "main" } });
+            }
+            const pipeline = this.scaledVertexPacker;
+            const params = this.scratch(32, BUFFER.UNIFORM | BUFFER.COPY_DST);
+            this.device.queue.writeBuffer(params, 0, Uint32Array.of(from.offset - start, from.pitch, field.offset / 4, to / 4,
+                rows, field.bytes / 4, Math.abs(field.scaledBits) / 8, Number(field.scaledBits < 0)));
+            const group = this.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+                { binding: 0, resource: { buffer: params } },
+                { binding: 1, resource: { buffer: source, offset: start, size: sourceBytes } },
+                { binding: 2, resource: { buffer: destination } },
+            ] });
+            const pass = this.encoder().beginComputePass();
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, group);
+            pass.dispatchWorkgroups(Math.ceil(rows / 64));
+            pass.end();
         }
 
         /**
@@ -2400,19 +3707,21 @@
          * drawn as they are (warned).
          * @return {?Object} { topology, buffer, count | args }, or null: drawn as it is
          */
-        provokingLast(p, kind, b) {
-            const s = this.state, d = p.desc, fan = d.topology === 5;
+        provokingLast(p, kind, b, topology, restart) {
+            const s = this.state, d = p.desc, fan = topology === 5;
             const last = !!d.provoking_last && p.flat;
             // (and primitive restart in lists, GL ES 3.0's, which WebGPU does in strips only: the
             // restart index dropped, the primitive it cuts short too)
-            const listRestart = kind === 1 && d.restart && (d.topology === 0 || d.topology === 1 || d.topology === 3);
-            if (!last && !(fan && kind === 1) && !listRestart) return null;
+            const listRestart = kind === 1 && restart && (topology === 0 || topology === 1 || topology === 3);
+            const stripWithoutRestart = kind === 1 && !restart && (topology === 2 || topology === 4) &&
+                p.desc.dynamic.includes(DYNAMIC.RESTART);
+            if (!last && !(fan && kind === 1) && !listRestart && !stripWithoutRestart) return null;
             if (kind === 2) {
                 if (last) this.warn("provoking-indirect", "indirect draws of flat varyings keep WebGPU's first vertex");
                 return null;
             }
             // (VkPrimitiveTopology as GX's kinds: triangle list 1, strip 2, line list 3, strip 4, triangle fan 5; and point list 6)
-            const order = { 0: 6, 1: 3, 2: 4, 3: 1, 4: 2, 5: 5 }[d.topology];
+            const order = { 0: 6, 1: 3, 2: 4, 3: 1, 4: 2, 5: 5 }[topology];
             if (!order || !b[0] || order === 6 && kind === 0) return null;
             const list = order <= 2 || order === 5 ? "triangle-list" : order === 6 ? "point-list" : "line-list";
             if (kind === 0) {
@@ -2482,14 +3791,19 @@
                     "    loop {",
                     "        if (i >= p.count) { break; }",
                     "        // strips and fans: a restart starts another",
-                    "        if (index(i) == cut) { start = i + 1u; i++; continue; }",
+                    "        if (p.restart == 1u && index(i) == cut) { start = i + 1u; i++; continue; }",
                     "        let k = i - start;",
                     "        if (p.kind == 2u && k >= 2u) {",
-                    "            if ((k & 1u) == 1u) { dst[n] = index(i); dst[n + 1u] = index(i - 1u); dst[n + 2u] = index(i - 2u); }",
-                    "            else { dst[n] = index(i); dst[n + 1u] = index(i - 2u); dst[n + 2u] = index(i - 1u); }",
+                    "            let a = select(index(i - 2u), index(i - 1u), (k & 1u) == 1u);",
+                    "            let b = select(index(i - 1u), index(i - 2u), (k & 1u) == 1u);",
+                    "            if (p.last == 1u) { dst[n] = index(i); dst[n + 1u] = a; dst[n + 2u] = b; }",
+                    "            else { dst[n] = a; dst[n + 1u] = b; dst[n + 2u] = index(i); }",
                     "            n += 3u;",
                     "        }",
-                    "        if (p.kind == 4u && k >= 1u) { dst[n] = index(i); dst[n + 1u] = index(i - 1u); n += 2u; }",
+                    "        if (p.kind == 4u && k >= 1u) {",
+                    "            dst[n] = index(select(i - 1u, i, p.last == 1u));",
+                    "            dst[n + 1u] = index(select(i, i - 1u, p.last == 1u)); n += 2u;",
+                    "        }",
                     "        if (p.kind == 5u && k >= 2u) {",
                     "            let first = index(start);",
                     "            if (p.last == 1u) { dst[n] = index(i); dst[n + 1u] = first; dst[n + 2u] = index(i - 1u); }",
@@ -2509,7 +3823,7 @@
             const args = this.scratch(32, BUFFER.STORAGE | BUFFER.INDIRECT);
             const params = this.device.createBuffer({ size: 48, usage: BUFFER.UNIFORM | BUFFER.COPY_DST });
             this.device.queue.writeBuffer(params, 0, Uint32Array.from([b[0], offset, wide ? 1 : 0, order, b[3] >>> 0, b[1], b[4], last ? 1 : 0,
-                d.restart ? 1 : 0, 0, 0, 0]));
+                restart ? 1 : 0, 0, 0, 0]));
             this.transient.push(params);
             const group = this.device.createBindGroup({ layout: this.provokingPipeline.getBindGroupLayout(0), entries: [
                 { binding: 0, resource: { buffer: m.buffer } }, { binding: 1, resource: { buffer: params } },
@@ -2542,8 +3856,65 @@
         // ------------------------------------------------------------------
         // Draws and dispatches
 
-        draw(b, kind) {
-            const pipeline = this.state.graphics;
+        draw(b, kind, specialized = false) {
+            const s = this.state, pipeline = s.graphics;
+            let helperExtent;
+            if (pipeline?.desc.experimental_helper_query) {
+                if (kind > 1 || b[0] % 3 !== 0 || b[0] > 3 * 256 || b[1] !== 1 ||
+                    this.passInfo?.samples !== 1 || this.passInfo.depth || this.activeQuery >= 0 || this.preciseOcclusion || s.xfb.active)
+                    throw new Error("bounded helper query requires a direct triangle list without depth, MSAA, or active queries");
+                if (!b[0]) return;
+                const color = this.passInfo.colors.find(attachment => attachment);
+                const view = color && this.objects.get(color.view);
+                const width = view ? Math.max(1, view.texture.width >> view.baseMip) : s.passWidth;
+                const height = view ? Math.max(1, view.texture.height >> view.baseMip) : s.passHeight;
+                const size = 16 + width * height * 4;
+                if (size > this.device.limits.maxStorageBufferBindingSize ||
+                    size * (b[0] / 3) > this.device.limits.maxBufferSize)
+                    throw new Error("bounded helper draw exceeds the scratch buffer budget");
+                helperExtent = { width, height, size };
+                if (b[0] > 3) {
+                    // Preserve original vertex and instance IDs and primitive
+                    // order. Each triangle receives fresh helper scratch.
+                    for (let first = b[2]; first < b[2] + b[0]; first += 3)
+                        this.draw(kind === 1 ? [3, 1, first, b[3], b[4]] : [3, 1, first, b[3]], kind, specialized);
+                    return;
+                }
+            }
+            if (!specialized && (pipeline?.deferredSources || pipeline?.gpu && s.nullGroups?.[0].size))
+                return this.withResourcePipeline(pipeline, 0, () => this.draw(b, kind, true));
+            let records;
+            if (pipeline?.geometry && pipeline.gpu && this.pass) {
+                if (pipeline.geometry.largePoints && this.samplerWraps(pipeline, 0).length)
+                    throw new Error("expanded points do not implement fragment sampler address-mode lowering");
+                const viewports = pipeline.geometry.viewports;
+                if (viewports) {
+                    if (kind !== 0) throw new Error("experimental geometry viewport routing requires direct non-indexed draws");
+                    const { colors, depth, samples } = this.passInfo;
+                    const view = this.objects.get(colors[0]?.view);
+                    if (colors.length !== 1 || !view?.texture || depth || samples !== 1 ||
+                        s.passWidth !== Math.max(1, view.texture.width >> view.baseMip) ||
+                        s.passHeight !== Math.max(1, view.texture.height >> view.baseMip) ||
+                        viewports.some(({ viewport: [x, y, w, h] }) => x + w > s.passWidth || y + h > s.passHeight))
+                        throw new Error("experimental geometry viewports require one color attachment and must fit the render target");
+                }
+                records = this.emitGeometry(pipeline, b, kind);
+                if (!records) return;
+                b = [records.count, 1, 0, 0];
+                kind = 0;
+            }
+            const dynamic = (state, fixed) => pipeline?.desc.dynamic.includes(state) ? s.raster.get(state) ?? fixed : fixed;
+            const topology = pipeline?.geometry?.topology ?? dynamic(DYNAMIC.TOPOLOGY, pipeline?.desc.topology);
+            if (topology === 0 && pipeline?.pointCoordZero)
+                throw new Error("dynamic topology selected points after the fragment PointCoord was lowered for polygons");
+            const restart = dynamic(DYNAMIC.RESTART, pipeline?.desc.restart);
+            const precise = this.pass && this.preciseOcclusion;
+            if (precise && (!pipeline?.gpu || s.xfb.active))
+                throw new PreciseOcclusionError("precise occlusion requires a working graphics pipeline without transform feedback");
+            if (precise?.query && !records && precise.splitLargeDraw(kind, b, topology,
+                () => pipeline.stageSources.every(({ shader }) => !spirvBuiltin(shader, 7)),
+                segment => this.draw(segment, kind, specialized))) return;
+            const countBound = precise ? precise.reserveDraw(kind, b) : 0;
             const mapped = pipeline && this.descriptorMappings.has(pipeline.groups);
             if (this.pass && pipeline?.gpu && mapped && !this.prepareDescriptorBank(pipeline, 0)) return;
             // (transform feedback: what the draw's vertices capture, before the draw: a pass of its own)
@@ -2557,38 +3928,64 @@
                 this.swizzleCopies(this.state.graphics, 0);
             }
             // (vertex input WebGPU cannot take: repacked, between two halves of the pass)
-            const packed = this.pass && this.state.graphics && this.state.graphics.gpu ? this.packVertices(this.state.graphics, kind, b) : null;
+            const vertexLayout = this.pass && pipeline?.gpu ? records ? pipeline.vertexLayout : this.drawVertexLayout(pipeline) : null;
+            const packed = vertexLayout && !records ? this.packVertices(pipeline, kind, b, vertexLayout) : null;
             // (GL's provoking vertex with flat varyings, and indexed fans: the vertices reordered)
-            const reorder = this.pass && this.state.graphics && this.state.graphics.gpu ? this.provokingLast(this.state.graphics, kind, b) : null;
+            const reorder = this.pass && pipeline?.gpu && !records ? this.provokingLast(pipeline, kind, b, topology, restart) : null;
+            const uniformShadows = this.graphicsUniformShadows(pipeline);
             const p = this.state.graphics, pass = this.pass;
             if (!pass || !p || !p.gpu) {
                 if (p && p.error) this.warn("draw-pipeline", "draws with a failed pipeline are skipped");
                 return;
             }
+            let helperScratch;
+            if (helperExtent) {
+                const { width, height, size } = helperExtent;
+                // A fresh word per pixel for this one primitive. Keep the
+                // scratch private to the instrumented shader, including its
+                // zero read offset used to prevent store forwarding.
+                helperScratch = this.device.createBuffer({ size, usage: BUFFER.STORAGE, mappedAtCreation: true });
+                new Uint32Array(helperScratch.getMappedRange(), 0, 2).set([width, height]);
+                helperScratch.unmap();
+                this.transient.push(helperScratch);
+            }
             this.stats.draws++;
-            const s = this.state;
-            // (both faces culled: no triangle drawn; WebGPU culls one face or none)
-            if (p.desc.cull === 3 && p.desc.topology >= 3 && !p.desc.discard) return;
+            const cull = p.geometry?.largePoints ? 0 : dynamic(DYNAMIC.CULL, p.desc.cull);
+            const frontFace = p.geometry?.largePoints ? 0 : dynamic(DYNAMIC.FRONT, p.desc.front);
+            const discard = dynamic(DYNAMIC.DISCARD, p.desc.discard) || cull === 3 && topology >= 3;
+            const dyn = state => p.desc.dynamic.includes(state);
             // viewport and scissor: the dynamic ones, or the pipeline's; within the target (WebGPU's rule)
-            const viewport = p.desc.dynamic.includes(0) && s.viewport ? s.viewport :
-                p.desc.viewport ? [p.desc.viewport.x, p.desc.viewport.y, p.desc.viewport.width, p.desc.viewport.height, p.desc.viewport.minDepth, p.desc.viewport.maxDepth] : null;
+            let viewport = this.drawViewport(p);
+            if (p.geometry?.largePoints && viewport) viewport = [0, 0, s.passWidth, s.passHeight, viewport[4], viewport[5]];
             // (a viewport flipped, or with its depths reversed: a variant of the vertex shader)
             const reversed = viewport && viewport[4] > viewport[5];
             const variant = (viewport && viewport[3] < 0 ? TRANSLATE.KEEP : 0) | (reversed ? TRANSLATE.REVERSE_DEPTH : 0);
             // (integer images sampled with samplers that repeat: their address modes in the shaders)
-            const wraps = this.intWraps(p, 0);
+            const wraps = this.samplerWraps(p, 0);
             let q = wraps.length ? this.wrapVariant(p, variant, wraps) : variant ? this.vertexVariant(p, variant) : p;
             if (!q) return;
             // the stencil masks and reference of each face (the dynamic ones, or
             // the pipeline's): WebGPU's are one for both faces, so a draw whose
             // faces differ is drawn twice, a face each, the other culled
-            const z = p.desc.depth, dyn = state => p.desc.dynamic.includes(state);
-            const stencil = !p.desc.discard && q.descriptor && q.descriptor.depthStencil && q.descriptor.depthStencil.stencilFront &&
-                !!q.descriptor.depthStencil.stencilFront.compare && z;
+            const z = p.desc.depth;
+            const stencil = !p.desc.discard && q.descriptor?.depthStencil?.stencilFront && dynamic(DYNAMIC.STENCIL_TEST, z?.stencil) && z;
+            if (q.descriptor && p.desc.dynamic.some(state => DYNAMIC_RASTER.has(state))) {
+                q = this.rasterVariant(q, p, topology, cull, frontFace, stencil);
+                if (!q) return;
+            }
+            const depthAttachment = this.passInfo.depth, ds = q.descriptor?.depthStencil;
+            if (ds && (depthAttachment?.depth_read_only && ds.depthWriteEnabled || depthAttachment?.stencil_read_only && ds.stencilWriteMask)) {
+                q = this.variant(q, "read-only:" + depthAttachment.depth_read_only + ":" + depthAttachment.stencil_read_only, d =>
+                    Object.assign(d, { depthStencil: Object.assign({}, ds, {
+                        depthWriteEnabled: depthAttachment.depth_read_only ? false : ds.depthWriteEnabled,
+                        stencilWriteMask: depthAttachment.stencil_read_only ? 0 : ds.stencilWriteMask,
+                    }) }));
+                if (!q) return;
+            }
             const faceOf = back => {
                 const fixed = back ? z.back : z.front;
                 return { read: (dyn(6) ? back ? s.stencilBack[0] : s.stencilMasks[0] : fixed.read_mask) & 0xFF,
-                    write: (dyn(7) ? back ? s.stencilBack[1] : s.stencilMasks[1] : fixed.write_mask) & 0xFF,
+                    write: depthAttachment?.stencil_read_only ? 0 : (dyn(7) ? back ? s.stencilBack[1] : s.stencilMasks[1] : fixed.write_mask) & 0xFF,
                     reference: dyn(8) ? back ? s.stencilBack[2] : s.stencilReference : fixed.reference };
             };
             let faces = [{ face: null, cull: null }];
@@ -2596,18 +3993,9 @@
                 const front = faceOf(false), back = faceOf(true);
                 const same = front.read === back.read && front.write === back.write && front.reference === back.reference;
                 // (lines and points are front faces; a pipeline culling one face draws the other)
-                if (p.desc.topology < 3 || p.desc.cull === 2 || same) faces = [{ face: front, cull: null }];
-                else if (p.desc.cull === 1) faces = [{ face: back, cull: null }];
+                if (topology < 3 || cull === 2 || same) faces = [{ face: front, cull: null }];
+                else if (cull === 1) faces = [{ face: back, cull: null }];
                 else faces = [{ face: front, cull: "back" }, { face: back, cull: "front" }];
-            }
-            // (the dynamic depth bias, when the pipeline biases: a variant per bias)
-            if (p.desc.dynamic.includes(3) && p.desc.depth_bias && p.desc.topology >= 3 && s.depthBias && q.descriptor && q.descriptor.depthStencil) {
-                const [constant, clamp, slope] = s.depthBias, ds = q.descriptor.depthStencil;
-                if (ds.depthBias !== Math.round(constant) || ds.depthBiasSlopeScale !== slope || ds.depthBiasClamp !== clamp) {
-                    q = this.variant(q, "bias:" + constant + ":" + clamp + ":" + slope, d => Object.assign(d, { depthStencil: Object.assign({}, ds,
-                        { depthBias: Math.round(constant), depthBiasSlopeScale: slope, depthBiasClamp: clamp }) }));
-                    if (!q) return;
-                }
             }
             // (indexed strips: WebGPU wants the index format in the pipeline)
             const indexed = kind === 1 || kind === 2 && b[5];
@@ -2616,16 +4004,17 @@
                     { topology: reorder.topology, stripIndexFormat: undefined }) }));
                 if (!q) return;
             }
-            else if (indexed && (p.desc.topology === 2 || p.desc.topology === 4) && q.descriptor) {
+            else if (indexed && (topology === 2 || topology === 4) && q.descriptor) {
                 const format = s.index && s.index.type === 1 ? "uint32" : "uint16";
                 q = this.variant(q, "strip:" + format, d => Object.assign(d, { primitive: Object.assign({}, d.primitive, { stripIndexFormat: format }) }));
                 if (!q) return;
             }
-            if (packed && packed.variant && q.descriptor) {
-                q = this.variant(q, "packed", d => Object.assign(d, { vertex: Object.assign({}, d.vertex, { buffers: p.vertexLayout.packed }) }));
+            if (q.descriptor && (vertexLayout !== p.vertexLayout || packed?.variant)) {
+                const buffers = packed ? vertexLayout.packed : vertexLayout.buffers;
+                q = this.variant(q, "vertex:" + JSON.stringify(buffers), d => Object.assign(d, { vertex: Object.assign({}, d.vertex, { buffers }) }));
                 if (!q) return;
             }
-            const fan = p.desc.topology === 5;
+            const fan = topology === 5;
             if (fan && kind !== 0 && !reorder) {
                 this.warn("fan-indexed", "indexed and indirect triangle fans are not done");
                 return;
@@ -2646,16 +4035,22 @@
                 let f = q;
                 if (face) f = this.maskedPipeline(f, face.read, face.write);
                 if (f && cull) f = this.variant(f, "cull:" + cull, d => Object.assign(d, { primitive: Object.assign({}, d.primitive, { cullMode: cull }) }));
+                if (f && precise) {
+                    const counting = !!precise.query && !discard;
+                    f = this.variant(f, "precise-occlusion:" + precise.slot + ":" + counting, d => precise.descriptor(d, counting));
+                    if (!f) throw new PreciseOcclusionError("cannot instrument this fragment pipeline for precise occlusion");
+                }
                 if (!f) return;
                 const groups = [];
                 for (const group of p.groups.keys()) {
-                    const bg = this.bindGroup(f, 0, group);
+                    const bg = this.bindGroup(f, 0, group, undefined, helperScratch, uniformShadows);
                     if (!bg) return;
                     groups.push([group, bg]);
                 }
                 draws.push({ f, groups, reference: face ? face.reference : z && z.front ? z.front.reference : 0 });
             }
-            if (packed) packed.buffers.forEach((buffer, slot) => { if (buffer) pass.setVertexBuffer(slot, buffer); });
+            if (records) pass.setVertexBuffer(0, records.buffer);
+            else if (packed) packed.buffers.forEach((buffer, slot) => { if (buffer) pass.setVertexBuffer(slot, buffer); });
             else {
                 // (the pipeline's bindings only: others may be bound where WebGPU refuses; one with
                 // nothing bound reads zeros, as WebGPU would drop the whole batch for it)
@@ -2679,9 +4074,10 @@
                 if (reversed) [near, far] = [far, near];
                 if (x1 > x0 && y1 > y0) pass.setViewport(x0, y0, x1 - x0, y1 - y0, Math.max(0, Math.min(1, near)), Math.max(0, Math.min(1, far)));
             }
-            const scissor = p.desc.dynamic.includes(1) && s.scissor ? s.scissor :
+            const scissor = (dyn(1) || dyn(DYNAMIC.SCISSOR_COUNT)) && s.scissor ? s.scissor :
                 p.desc.scissor ? [p.desc.scissor.offset.x, p.desc.scissor.offset.y, p.desc.scissor.extent.width, p.desc.scissor.extent.height] : null;
-            if (scissor) {
+            if (discard) pass.setScissorRect(0, 0, 0, 0);
+            else if (scissor) {
                 const x0 = Math.max(0, scissor[0]), y0 = Math.max(0, scissor[1]);
                 const x1 = Math.min(s.passWidth, scissor[0] + scissor[2]), y1 = Math.min(s.passHeight, scissor[1] + scissor[3]);
                 pass.setScissorRect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
@@ -2695,12 +4091,24 @@
                 pass.setIndexBuffer(m.buffer, ib.type === 1 ? "uint32" : "uint16", ib.offset, Math.min(ib.size, m.buffer.size - ib.offset));
             }
             this.substitutes = null;
-            for (const { f, groups, reference } of draws) {
+            const viewports = p.geometry?.viewports;
+            if (viewports) {
+                pass.setPipeline(p.gpu);
+                for (const [index, { viewport, scissor }] of viewports.entries()) {
+                    pass.setViewport(...viewport);
+                    pass.setScissorRect(...scissor);
+                    pass.draw(records.count, 1, 0, index);
+                }
+                pass.setViewport(0, 0, s.passWidth, s.passHeight, 0, 1);
+                pass.setScissorRect(0, 0, s.passWidth, s.passHeight);
+            } else for (const { f, groups, reference } of draws) {
                 pass.setPipeline(f.gpu);
                 for (const [group, bg] of groups) pass.setBindGroup(group, bg);
                 pass.setStencilReference(reference);
                 if (!this.issueDraw(pass, b, kind, reorder, fan)) return;
             }
+            if (helperScratch) this.stats.helperQueryDraws++;
+            if (precise) precise.bound += countBound;
         }
 
         /** A draw's call, its pipeline and state set: false when it cannot be drawn */
@@ -2728,6 +4136,110 @@
                 }
             }
             return true;
+        }
+
+        drawViewport(p) {
+            const { dynamic, viewport } = p.desc;
+            if ((dynamic.includes(0) || dynamic.includes(DYNAMIC.VIEWPORT_COUNT)) && this.state.viewport) return this.state.viewport;
+            return viewport ? [viewport.x, viewport.y, viewport.width, viewport.height, viewport.minDepth, viewport.maxDepth] : null;
+        }
+
+        /** GPU capture and expansion between the two halves of a render pass. */
+        emitGeometry(p, b, kind) {
+            const d = this.passDesc;
+            if (kind > 1 || this.state.xfb.active || d.occlusion || this.preciseOcclusion ||
+                d.colors.some(color => color?.store === 1 || color?.resolve) ||
+                d.depth && (d.depth.store === 1 || d.depth.stencil_store === 1 || d.depth.resolve))
+                throw new Error("experimental geometry requires a direct draw and persistent attachments without queries or resolves");
+            const g = p.geometry, layout = g.layout;
+            const [vertices, instances, first, fourth, fifth] = b;
+            const indexed = kind === 1;
+            const firstVertex = indexed ? fourth : first;
+            const firstInstance = indexed ? fifth : fourth;
+            const capture = indexed ? g.capture.indexed : g.capture;
+            const expanded = g.cull || g.polygon || g.largePoints;
+            const overlapping = (g.cull || g.polygon) && p.desc.topology !== 3;
+            const prims = overlapping ? Math.max(0, vertices - 2) : Math.floor(vertices / layout.input);
+            const perInstance = overlapping ? vertices : prims * layout.input;
+            const inputs = perInstance * instances, invocations = prims * instances * layout.invocations;
+            const count = invocations * layout.list;
+            if (!invocations) return null;
+            const sourceBytes = inputs * g.sourceStride, recordBytes = count * layout.stride * 4;
+            const extraBytes = expanded ? [] : [inputs * 4, invocations * layout.max_vertices * layout.stride * 4];
+            const bytes = [sourceBytes, recordBytes, ...extraBytes];
+            const limit = Math.min(this.device.limits.maxStorageBufferBindingSize, this.device.limits.maxBufferSize);
+            const workgroups = [inputs, invocations].map(size => Math.ceil(size / 64));
+            if (bytes.some(size => size > limit) || workgroups.some(size => size > this.device.limits.maxComputeWorkgroupsPerDimension))
+                throw new Error("geometry draw exceeds the WebGPU scratch or dispatch limit");
+            const parameters = new Uint32Array(20);
+            parameters.set([firstVertex, perInstance, firstInstance, instances, 0, inputs]);
+            const indexResources = [];
+            if (indexed) {
+                if (!capture) throw new Error("indexed vertex capture exceeds the available storage bindings");
+                const index = this.state.index, memory = index && this.memory(index.memory);
+                const indexSize = index && [2, 4][index.type];
+                const needed = (first + vertices) * indexSize;
+                if (!memory || !indexSize || index.offset % indexSize || needed > Math.min(index.size, memory.size - index.offset))
+                    throw new Error("vertex capture requires an in-range 16- or 32-bit index buffer");
+                const alignment = this.device.limits.minStorageBufferOffsetAlignment;
+                const start = index.offset + first * indexSize;
+                const offset = Math.floor(start / alignment) * alignment;
+                const size = align(start - offset + vertices * indexSize, 4);
+                if (size > limit) throw new Error("vertex capture index range exceeds the WebGPU storage limit");
+                parameters.set([start - offset, indexSize], 6);
+                indexResources.push([969, memory.buffer, { offset, size }]);
+            }
+            const [captured, records, ids, emitted] = bytes.map((size, i) => this.scratch(size,
+                BUFFER.STORAGE | (i === 1 ? BUFFER.VERTEX : i === 2 ? BUFFER.COPY_DST : 0)));
+            if (ids) {
+                const indices = new Uint32Array(inputs);
+                for (let i = 0; i < inputs; i++) indices[i] = i;
+                this.device.queue.writeBuffer(ids, 0, indices);
+            }
+            const uniform = words => {
+                const buffer = this.scratch(words.byteLength, BUFFER.UNIFORM | BUFFER.COPY_DST);
+                this.device.queue.writeBuffer(buffer, 0, words);
+                return buffer;
+            };
+            const verticesBound = g.sourceSlots.map(slot => {
+                const v = this.state.vertex[slot], m = v && this.memory(v.memory);
+                if (!m || m.buffer.size > limit || v.offset > 0xffffffff) throw new Error("geometry capture has an unavailable vertex buffer");
+                if (this.state.vertexStrides[slot] !== undefined && this.state.vertexStrides[slot] !== p.desc.buffers.find(b => b.binding === slot)?.stride)
+                    throw new Error("geometry capture requires the pipeline's vertex stride");
+                parameters[12 + slot] = v.offset;
+                return [961 + slot, m.buffer];
+            });
+            const { passWidth, passHeight } = this.state;
+            const viewport = this.drawViewport(p) || [0, 0, passWidth, passHeight];
+            const geometryParameters = new Uint32Array(g.largePoints ? 12 : 4);
+            geometryParameters.set([prims * instances, expanded ? perInstance : g.sourceStride / 4, prims, Number(viewport[3] < 0)]);
+            if (g.largePoints) new Float32Array(geometryParameters.buffer).set([...viewport.slice(0, 4), passWidth, passHeight], 4);
+            const expansion = [[960, uniform(geometryParameters)], [961, captured]];
+            if (expanded) expansion.push([962, records]);
+            else expansion.push([962, ids], [963, emitted], [964, records]);
+            const steps = [[capture, [[960, uniform(parameters)], ...verticesBound, ...indexResources, [970, captured]]], [g.expand, expansion]];
+            if (p.desc.push_size && (capture.groups.has(p.push) || g.expand.groups.has(p.push))) this.pushWrite();
+            const groups = steps.map(([stage, internal]) => {
+                const result = [...stage.groups.keys()].map(index => [index, this.bindGroup(stage, 0, index)]);
+                if (result.some(([, group]) => !group)) throw new Error("geometry capture has an unbound descriptor");
+                result.push([g.own, this.device.createBindGroup({ layout: stage.gpu.getBindGroupLayout(g.own),
+                    entries: internal.map(([binding, buffer, range]) => ({ binding, resource: { buffer, ...range } })) })]);
+                return result;
+            });
+            this.endPasses();
+            const pass = this.encoder().beginComputePass();
+            for (const [i, [stage]] of steps.entries()) {
+                pass.setPipeline(stage.gpu);
+                for (const [binding, group] of groups[i]) pass.setBindGroup(binding, group);
+                pass.dispatchWorkgroups(workgroups[i]);
+            }
+            pass.end();
+            this.resumePass();
+            const stat = g.polygon ? "nonSolidDraws" : g.cull ? "cullDistanceDraws" : "geometryDraws";
+            if (g.polygon || !g.largePoints) this.stats[stat] = (this.stats[stat] || 0) + 1;
+            if (g.largePoints) this.stats.largePointDraws = (this.stats.largePointDraws || 0) + 1;
+            if (indexed) this.stats.indexedCaptureDraws = (this.stats.indexedCaptureDraws || 0) + 1;
+            return { count, buffer: records };
         }
 
         // ------------------------------------------------------------------
@@ -2857,13 +4369,22 @@
         /** The render pass again after a capture's compute pass: as it was begun, its attachments loaded */
         resumePass() {
             const d = JSON.parse(JSON.stringify(this.passDesc));
-            for (const c of d.colors) if (c) { if (c.store === 1) this.warn("resume-discard", "a pass ended in its middle (a capture, a copy of an attachment it samples) whose attachments it discards"); c.load = 0; }
+            for (const c of d.colors) if (c) { if (c.store === 1 && !this.preciseOcclusion) this.warn("resume-discard", "a pass ended in its middle (a capture, a copy of an attachment it samples) whose attachments it discards"); c.load = 0; }
             if (d.depth) { d.depth.load = 0; d.depth.stencil_load = 0; }
             // (its occlusion queries go on in no pass: an occlusion query across a capture counts its first half)
-            d.occlusion = 0;
+            if (!this.preciseOcclusion) d.occlusion = 0;
             const pipeline = this.state.graphics;
-            this.beginPass(d);
+            this.beginPass(d, this.preciseOcclusion);
             this.state.graphics = pipeline;
+        }
+
+        /** A sampled depth or stencil aspect can share its read-only attachment. */
+        attachmentConflict(v) {
+            if (!this.passTextures?.has(v.texture.texture)) return false;
+            const d = this.passInfo.depth, view = d && this.objects.get(d.view);
+            if (view?.texture !== v.texture) return true;
+            const aspects = v.aspect & (ASPECT.DEPTH | ASPECT.STENCIL);
+            return !aspects || !!((aspects & ASPECT.DEPTH && !d.depth_read_only) || (aspects & ASPECT.STENCIL && !d.stencil_read_only));
         }
 
         /**
@@ -2884,7 +4405,7 @@
                     if (group === p.push && binding === PUSH_BINDING || samplerBinding(binding) || !/^texture/.test(kind)) continue;
                     const d = this.boundDescriptor(p, 0, group, binding);
                     const v = d && this.objects.get(d.rid);
-                    if (v && v.kind === "view" && this.passTextures.has(v.texture.texture)) views.add(v);
+                    if (v && v.kind === "view" && this.attachmentConflict(v)) views.add(v);
                 }
             }
             if (!views.size) return;
@@ -2951,9 +4472,11 @@
             s.pushWritten = s.pushVersion;
         }
 
-        dispatch(b, indirect) {
+        dispatch(b, indirect, specialized = false) {
             const p = this.state.compute;
-            if (!p || !p.gpu) return;
+            if (!specialized && (p?.deferredSources || p?.gpu && this.state.nullGroups?.[1].size))
+                return this.withResourcePipeline(p, 1, () => this.dispatch(b, indirect, true));
+            if (!p?.gpu) return;
             this.stats.dispatches++;
             if (p.serialLimit) {
                 this.dispatchSerial(p, b, indirect);
@@ -2965,7 +4488,7 @@
             if (mapped && !this.prepareDescriptorBank(p, 1)) return;
             this.swizzleCopies(p, 1);
             // (integer images sampled with samplers that repeat: a variant of the shader)
-            const wraps = this.intWraps(p, 1);
+            const wraps = this.samplerWraps(p, 1);
             const q = wraps.length ? this.wrapComputeVariant(p, wraps) : p;
             if (!q) return;
             // (the bind groups first: their copies are outside the compute pass)
@@ -3039,13 +4562,15 @@
         clearAttachments(d) {
             const pass = this.pass, info = this.passInfo;
             if (!pass || !info) return;
+            const precise = this.preciseOcclusion;
             const colors = info.colors.map(c => c && this.format(c.format));
             const depthFormat = info.depth ? this.format(info.depth.format) : null;
             for (const a of d.attachments) {
                 const color = a.aspect & ASPECT.COLOR;
                 if (color && !colors[a.index]) continue;
                 const key = "clear:" + colors.map(f => f ? f.gpu : "-").join(",") + ":" + (depthFormat ? depthFormat.gpu : "") + ":" +
-                    info.samples + ":" + (color ? "c" + a.index : "d" + (a.aspect & (ASPECT.DEPTH | ASPECT.STENCIL)));
+                    info.samples + ":" + (color ? "c" + a.index : "d" + (a.aspect & (ASPECT.DEPTH | ASPECT.STENCIL))) +
+                    (precise ? ":occlusion" : "");
                 let p = this.pipelines.get(key);
                 if (!p) {
                     const type = f => f.uint ? "u32" : f.sint ? "i32" : "f32";
@@ -3080,6 +4605,7 @@
                         primitive: { topology: "triangle-strip" },
                         multisample: { count: info.samples > 1 ? 4 : 1 },
                     };
+                    if (precise) descriptor.fragment.targets.push(precise.target(false));
                     if (depthFormat) {
                         const depthToo = !color && a.aspect & ASPECT.DEPTH, stencilToo = !color && a.aspect & ASPECT.STENCIL;
                         descriptor.depthStencil = { format: depthFormat.gpu, depthWriteEnabled: !!depthToo && depthFormat.hasDepth, depthCompare: "always" };

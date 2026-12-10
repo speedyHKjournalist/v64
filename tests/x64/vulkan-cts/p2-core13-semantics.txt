@@ -1,0 +1,7 @@
+dEQP-VK.spirv_assembly.instruction.compute.physical_storage_buffer.ptr_access_chain_from_ubo
+dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_nonlocal.buffer.comp
+dEQP-VK.glsl.demote.basic_deriv
+dEQP-VK.robustness.image_robustness.bind.notemplate.r32f.dontunroll.nonvolatile.sampled_image.no_fmt_qual.img.samples_1.2d.comp
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.composites.0
+dEQP-VK.spirv_assembly.instruction.compute.opsdotkhr.all_packed_ss_v4i8_out32
+dEQP-VK.pipeline.monolithic.extended_dynamic_state.before_draw.1_full_viewport

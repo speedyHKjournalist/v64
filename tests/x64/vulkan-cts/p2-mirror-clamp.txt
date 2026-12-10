@@ -1,0 +1,5 @@
+dEQP-VK.texture.filtering.2d.combinations.nearest.nearest.mirror_clamp_to_edge.clamp_to_edge
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirror_clamp_to_edge.clamp_to_edge
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirror_clamp_to_edge.clamp_to_edge_compute
+dEQP-VK.texture.filtering.2d_array.combinations.linear.linear.mirror_clamp_to_edge.clamp_to_edge
+dEQP-VK.texture.filtering.3d.combinations.linear.linear.clamp_to_edge.clamp_to_edge.mirror_clamp_to_edge

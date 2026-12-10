@@ -45,12 +45,12 @@ export function Memory(rid, size, type_index)
  */
 export function image_size(image)
 {
-    const texel = INFO.FORMATS[image.format] ? INFO.FORMATS[image.format][3] : 4;
+    const [, , , texel = 4, block = 1] = INFO.FORMATS[image.format] || [];
     let size = 0;
     for(let mip = 0; mip < image.mips; mip++)
     {
         const w = Math.max(1, image.width >> mip), h = Math.max(1, image.height >> mip), d = Math.max(1, image.depth >> mip);
-        size += w * h * d * texel;
+        size += Math.ceil(w / block) * Math.ceil(h / block) * d * texel;
     }
     return align(size * image.layers * image.samples, ALIGNMENT);
 }
@@ -292,8 +292,12 @@ export const RESOURCE_HANDLERS = {
     {
         const info = a.pCreateInfo;
         const host_copy = ctx.objects.get(a.device)?.experimental_host_image_copy;
-        const props = INFO.image_format_properties(info.format, info.imageType, info.tiling, info.usage, info.flags, host_copy);
-        if(!props || info.usage & INFO.HOST_TRANSFER_USAGE &&
+        const props = INFO.image_format_properties(info.format, info.imageType, info.tiling, info.usage, info.flags, host_copy,
+            vk.experimental_bc, vk.experimental_bc_native);
+        const block = INFO.FORMATS[info.format]?.[4];
+        if(!props || !info.samples || (props.sampleCounts & info.samples) !== info.samples ||
+            block && !vk.experimental_bc_native && (info.extent.width % block || info.extent.height % block || info.extent.depth !== 1) ||
+            info.usage & INFO.HOST_TRANSFER_USAGE &&
             (info.samples !== 1 || info.initialLayout !== 0 || info.extent.depth !== 1 ||
                 info.extent.width < 1 || info.extent.height < 1 || info.arrayLayers < 1 || info.mipLevels < 1 ||
                 info.extent.width > props.maxExtent.width || info.extent.height > props.maxExtent.height ||
@@ -424,8 +428,9 @@ export const RESOURCE_HANDLERS = {
         f32[2] = info.minLod;
         f32[3] = info.maxLod;
         const bits = new Uint32Array(f32.buffer);
+        const mirror = ctx.objects.get(a.device)?.mirror_clamp ? 1 : 0;
         vk.vx.command(VX.SAMPLER_CREATE, [sampler.rid, info.magFilter, info.minFilter, info.mipmapMode, info.addressModeU,
-            info.addressModeV, info.addressModeW, bits[0], bits[1], info.compareEnable, info.compareOp, bits[2], bits[3]]);
+            info.addressModeV, info.addressModeW, bits[0], bits[1], info.compareEnable, info.compareOp, bits[2], bits[3], mirror, info.borderColor]);
         ctx.objects.set(a.pSampler, sampler);
         a.ret = VK_SUCCESS;
         return null;

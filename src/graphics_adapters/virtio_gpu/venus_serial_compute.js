@@ -1,18 +1,21 @@
-// The experimental Vulkan-memory-model path is limited to bounded
-// storage-buffer compute. A VX shader runs the virtual invocations in order
-// in one physical invocation, with storage synchronization between them.
+// The experimental Vulkan memory model uses native execution for API-ordered
+// memory and relaxed storage atomics. The serial branch runs bounded compute
+// with storage synchronization in one physical invocation.
 
 const OP = {
     EXTENSION: 10, EXT_INST_IMPORT: 11, MEMORY_MODEL: 14, ENTRY_POINT: 15, EXECUTION_MODE: 16, CAPABILITY: 17,
     TYPE_INT: 21, TYPE_RUNTIME_ARRAY: 29, TYPE_STRUCT: 30, TYPE_POINTER: 32,
     CONSTANT: 43, CONSTANT_COMPOSITE: 44, SPEC_CONSTANT: 50, SPEC_CONSTANT_COMPOSITE: 51, SPEC_CONSTANT_OP: 52,
-    FUNCTION: 54, VARIABLE: 59, LOAD: 61, STORE: 62, DECORATE: 71, MEMBER_DECORATE: 72,
+    FUNCTION: 54, VARIABLE: 59, LOAD: 61, STORE: 62, COPY_MEMORY: 63, COPY_MEMORY_SIZED: 64, ACCESS_CHAIN: 65, IN_BOUNDS_ACCESS_CHAIN: 66,
+    DECORATE: 71, MEMBER_DECORATE: 72,
     IADD: 128, ISUB: 130, IMUL: 132, SELECT: 169, ULESS_THAN: 176, CONTROL_BARRIER: 224, MEMORY_BARRIER: 225, ATOMIC_LOAD: 227, ATOMIC_STORE: 228,
-    ATOMIC_EXCHANGE: 229, ATOMIC_IADD: 234, ATOMIC_AND: 240, ATOMIC_OR: 241, ATOMIC_XOR: 242,
+    ATOMIC_EXCHANGE: 229, ATOMIC_COMPARE_EXCHANGE: 230, ATOMIC_IADD: 234, ATOMIC_ISUB: 235, ATOMIC_AND: 240, ATOMIC_OR: 241, ATOMIC_XOR: 242,
     PHI: 245, LOOP_MERGE: 246, SELECTION_MERGE: 247, LABEL: 248, BRANCH: 249, BRANCH_CONDITIONAL: 250, EXECUTION_MODE_ID: 331,
 };
 const ATOMICS = new Set([OP.ATOMIC_LOAD, OP.ATOMIC_STORE, OP.ATOMIC_EXCHANGE, OP.ATOMIC_IADD,
     OP.ATOMIC_AND, OP.ATOMIC_OR, OP.ATOMIC_XOR]);
+const RELAXED_STORAGE_ATOMICS = new Set([OP.ATOMIC_LOAD, OP.ATOMIC_STORE, OP.ATOMIC_EXCHANGE, OP.ATOMIC_COMPARE_EXCHANGE, OP.ATOMIC_IADD,
+    OP.ATOMIC_ISUB, OP.ATOMIC_AND, OP.ATOMIC_OR, OP.ATOMIC_XOR]);
 const SIMPLE = new Set([
     0, 19, 20, 23, 33, 41, 42, 56, 65, // Nop, Void, Bool, Vector, Function type, true, false, End, AccessChain
     79, 80, 81, 83, 124, // VectorShuffle, CompositeConstruct, CompositeExtract, CopyObject, Bitcast
@@ -26,6 +29,10 @@ const DECORATION = { SPEC_ID: 1, BLOCK: 2, ARRAY_STRIDE: 6, BUILTIN: 11, NON_WRI
     BINDING: 33, DESCRIPTOR_SET: 34, OFFSET: 35 };
 const MAX_WORDS = 4096;
 const MAX_LOOP_ITERATIONS = 64;
+const SCOPE_DEVICE = 1, SCOPE_WORKGROUP = 2, SCOPE_QUEUE_FAMILY = 5;
+const LOGICAL = 0, PHYSICAL_STORAGE_BUFFER_64 = 5348;
+const ALIGNED = 2, NON_PRIVATE_POINTER = 0x20;
+const IMAGE_MEMORY_FLAGS = 0xF00;
 export const GLSL_MEMORY_MODEL = 1, VULKAN_MEMORY_MODEL = 3;
 
 function check(condition, detail)
@@ -48,7 +55,7 @@ function spirv_string(w)
     throw new Error("unterminated SPIR-V string");
 }
 
-/** The module's Logical memory model, if the module header can be classified. */
+/** The memory model for a module with Logical or PhysicalStorageBuffer64 addressing. */
 export function spirv_memory_model(bytes)
 {
     if(bytes.byteLength < 20 || bytes.byteLength % 4) return null;
@@ -61,12 +68,113 @@ export function spirv_memory_model(bytes)
         if(!count || at + count * 4 > view.byteLength) return null;
         if((header & 0xFFFF) === OP.MEMORY_MODEL)
         {
-            if(model !== null || count !== 3 || view.getUint32(at + 4, true) !== 0) return null;
+            if(model !== null || count !== 3) return null;
+            const addressing = view.getUint32(at + 4, true);
+            if(addressing !== LOGICAL && addressing !== PHYSICAL_STORAGE_BUFFER_64) return null;
             model = view.getUint32(at + 8, true);
         }
         at += count * 4;
     }
     return model;
+}
+
+function ordinary_memory_operands(w, first, max_masks)
+{
+    const operands = [];
+    for(let at = first; at < w.length;)
+    {
+        const flags = w[at++];
+        if(operands.length === max_masks || (flags & ~(ALIGNED | NON_PRIVATE_POINTER))) return null;
+        if(flags & ALIGNED)
+        {
+            if(at === w.length) return null;
+            operands.push([ALIGNED, w[at++]]);
+        }
+        else operands.push([0]);
+    }
+    while(operands.length && operands[operands.length - 1][0] === 0) operands.pop();
+    return w.slice(0, first).concat(operands.flat());
+}
+
+/**
+ * Use ordinary shader execution for API-ordered operations and relaxed
+ * storage atomics. Venus runs all shader invocations on one GPU queue,
+ * so WebGPU storage atomics cover the QueueFamily and Device scopes here.
+ */
+export function lower_parallel_memory_model(bytes, device_scope, fragment_atomics)
+{
+    if(spirv_memory_model(bytes) !== VULKAN_MEMORY_MODEL) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const code = Array.from({ length: 5 }, (_, i) => view.getUint32(i * 4, true));
+    const word_types = new Set(), storage_types = new Map(), storage_pointers = new Map(), constants = new Map();
+    let logical = false, atomic_stages = true, device_constant, declaration_at = -1;
+    const added_constants = [];
+    for(let at = 20; at < view.byteLength;)
+    {
+        const header = view.getUint32(at, true), count = header >>> 16, op = header & 0xffff;
+        let w = Array.from({ length: count - 1 }, (_, i) => view.getUint32(at + (i + 1) * 4, true));
+        at += count * 4;
+        if(op === OP.TYPE_INT && w[1] === 32) word_types.add(w[0]);
+        if(op === OP.TYPE_POINTER && w[1] === STORAGE_BUFFER && word_types.has(w[2])) storage_types.set(w[0], w[2]);
+        if([OP.VARIABLE, OP.ACCESS_CHAIN, OP.IN_BOUNDS_ACCESS_CHAIN].includes(op) && storage_types.has(w[0]))
+            storage_pointers.set(w[1], storage_types.get(w[0]));
+        if(op === OP.CONSTANT && w.length === 3 && word_types.has(w[0]))
+        {
+            constants.set(w[1], { type: w[0], value: w[2] });
+            if(w[2] === SCOPE_DEVICE) device_constant = w[1];
+        }
+        if(op === OP.ENTRY_POINT && w[0] !== 5 && (w[0] !== 4 || !fragment_atomics)) atomic_stages = false;
+        if(op === OP.FUNCTION && declaration_at < 0) declaration_at = code.length;
+        if(op >= 227 && op <= 242)
+        {
+            const store = op === OP.ATOMIC_STORE, scope_index = store ? 1 : 3;
+            const compare = op === OP.ATOMIC_COMPARE_EXCHANGE;
+            const type = storage_pointers.get(w[store ? 0 : 2]);
+            const scope = constants.get(w[scope_index]);
+            if(!RELAXED_STORAGE_ATOMICS.has(op) || !logical || !atomic_stages ||
+                w.length !== (store ? 4 : op === OP.ATOMIC_LOAD ? 5 : compare ? 8 : 6) || !type || (!store && type !== w[0]) ||
+                constants.get(w[scope_index + 1])?.value !== 0 ||
+                compare && constants.get(w[scope_index + 2])?.value !== 0 ||
+                !(scope?.value === SCOPE_QUEUE_FAMILY || scope?.value === SCOPE_DEVICE && device_scope)) return null;
+            // GLSL450 SPIR-V has no QueueFamily scope. WebGPU maps this
+            // operation back to its storage atomic on the same queue.
+            if(scope.value === SCOPE_QUEUE_FAMILY)
+            {
+                if(device_constant === undefined)
+                {
+                    device_constant = code[3]++;
+                    added_constants.push(4 << 16 | OP.CONSTANT, scope.type, device_constant, SCOPE_DEVICE);
+                }
+                w[scope_index] = device_constant;
+            }
+        }
+        // The remaining atomics and memory instructions need additional
+        // scope, ordering, image or pointer validation.
+        if(op >= 400 || op === OP.CONTROL_BARRIER || op === OP.MEMORY_BARRIER ||
+            op >= 305 && op <= 316 || op >= 318 && op <= 320 ||
+            op === 329 || op === 259 || op === 260) return null;
+        if(op === OP.CAPABILITY && (w[0] === 5345 || w[0] === 5346)) continue;
+        if(op === OP.EXTENSION && spirv_string(w) === "SPV_KHR_vulkan_memory_model") continue;
+        if(op === OP.MEMORY_MODEL)
+        {
+            logical = w[0] === LOGICAL;
+            w[1] = GLSL_MEMORY_MODEL;
+        }
+        if(op === OP.LOAD || op === OP.STORE || op === OP.COPY_MEMORY || op === OP.COPY_MEMORY_SIZED)
+        {
+            const first = op === OP.LOAD || op === OP.COPY_MEMORY_SIZED ? 3 : 2;
+            w = ordinary_memory_operands(w, first, op === OP.COPY_MEMORY || op === OP.COPY_MEMORY_SIZED ? 2 : 1);
+            if(!w) return null;
+        }
+        if(op >= 87 && op <= 99)
+        {
+            const first = op === 99 ? 3 : [89, 90, 93, 94, 96, 97].includes(op) ? 5 : 4;
+            if(w.length > first && (w[first] & IMAGE_MEMORY_FLAGS)) return null;
+        }
+        code.push((w.length + 1) << 16 | op, ...w);
+    }
+    if(added_constants.length) code.splice(declaration_at, 0, ...added_constants);
+    return new Uint8Array(Uint32Array.from(code).buffer);
 }
 
 function loop_budget(instructions, labels, owners, constants, uints)
@@ -206,9 +314,15 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
         check(constants.has(id), "unresolved integer constant " + id);
         return constants.get(id);
     };
+    // Both scopes include the entire dispatch issued to this queue family.
+    // The ordered invocation replay gives them the same storage ordering.
+    const dispatch_scope = id => {
+        const scope = constant(id);
+        return scope === SCOPE_DEVICE || scope === SCOPE_QUEUE_FAMILY;
+    };
     const semantics = (scope, mask, needed, control_barrier = false) => {
         const bits = constant(mask), ordering = bits & 14;
-        check((constant(scope) === 1 || control_barrier && constant(scope) === 2) && (bits & ~0x604E) === 0 &&
+        check((dispatch_scope(scope) || control_barrier && constant(scope) === SCOPE_WORKGROUP) && (bits & ~0x604E) === 0 &&
             (ordering === 0 || ordering === 2 || ordering === 4 || ordering === 8) &&
             (!needed || ordering) && (!bits || (bits & 64) !== 0) &&
             (!(bits & 0x2000) || ordering === 4 || ordering === 8) &&
@@ -335,13 +449,13 @@ export function prepare_serial_compute(bytes, entry, specialization, set_count)
                 const operands = op === OP.LOAD ? 3 : 2;
                 const pointer_semantics = op === OP.LOAD ? 0x30 : 0x28;
                 check(w.length === operands || (w.length === operands + 1 && w[operands] === 0x20) ||
-                    (w.length === operands + 2 && w[operands] === pointer_semantics && constant(w[operands + 1]) === 1),
+                    (w.length === operands + 2 && w[operands] === pointer_semantics && dispatch_scope(w[operands + 1])),
                     "unsupported pointer memory access semantics");
                 append(op, w.slice(0, operands));
                 continue;
             }
             case OP.CONTROL_BARRIER:
-                check(w.length === 3 && constant(w[0]) === 2, "expected a Workgroup execution-scope control barrier");
+                check(w.length === 3 && constant(w[0]) === SCOPE_WORKGROUP, "expected a Workgroup execution-scope control barrier");
                 semantics(w[1], w[2], true, true);
                 control_barriers++;
                 continue;

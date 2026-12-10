@@ -1,0 +1,4 @@
+dEQP-VK.spirv_assembly.instruction.compute.physical_storage_buffer.addrs_in_ssbo
+dEQP-VK.spirv_assembly.instruction.compute.physical_storage_buffer.ptr_access_chain_from_ubo
+dEQP-VK.spirv_assembly.instruction.compute.physical_storage_buffer.push_constants
+dEQP-VK.spirv_assembly.instruction.compute.physical_storage_buffer.push_constants_function

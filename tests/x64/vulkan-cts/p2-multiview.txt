@@ -1,0 +1,12 @@
+dEQP-VK.multiview.clear_attachments.no_queries.5_10_5_10
+dEQP-VK.multiview.index.vertex_shader.no_queries.1_2_4_8_16_32
+dEQP-VK.multiview.index.fragment_shader.no_queries.5_10_5_10
+dEQP-VK.multiview.renderpass2.index.vertex_shader.no_queries.max_multi_view_view_count
+dEQP-VK.multiview.renderpass2.index.fragment_shader.no_queries.8_1_1_8
+dEQP-VK.multiview.dynamic_rendering.index.vertex_shader.no_queries.1_2_4_8_16_32
+dEQP-VK.multiview.dynamic_rendering.index.fragment_shader.no_queries.5_10_5_10
+dEQP-VK.multiview.multisample_resolve.no_queries.5_10_5_10
+dEQP-VK.multiview.input_attachments.no_queries.5_10_5_10
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.1_2_4_8_16_32
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.5_10_5_10
+dEQP-VK.multiview.non_precise_queries_and_timestamps.get_query_pool_results.5_10_5_10

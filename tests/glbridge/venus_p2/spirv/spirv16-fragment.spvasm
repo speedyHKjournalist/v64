@@ -1,0 +1,52 @@
+; Assemble and validate with --target-env vulkan1.3 (SPIR-V 1.6).
+OpCapability Shader
+%metadata = OpExtInstImport "NonSemantic.V86.Test.1"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %coord %tint %color %data
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %coord BuiltIn FragCoord
+OpDecorate %tint Location 0
+OpDecorate %color Location 0
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%v4f = OpTypeVector %f32 4
+%in_v4 = OpTypePointer Input %v4f
+%out_v4 = OpTypePointer Output %v4f
+%block = OpTypeStruct %u32 %u32
+%ptr = OpTypePointer StorageBuffer %block
+%scalar = OpTypePointer StorageBuffer %u32
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%four = OpConstant %u32 4
+%threshold = OpConstant %f32 2
+%coord = OpVariable %in_v4 Input
+%tint = OpVariable %in_v4 Input
+%color = OpVariable %out_v4 Output
+%data = OpVariable %ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%before = OpAccessChain %scalar %data %zero
+%seen_before = OpAtomicIAdd %u32 %before %one %zero %one
+%coord_value = OpLoad %v4f %coord
+%x = OpCompositeExtract %f32 %coord_value 0
+%discard = OpFOrdLessThan %bool %x %threshold
+OpSelectionMerge %keep None
+OpBranchConditional %discard %kill %keep
+%kill = OpLabel
+OpTerminateInvocation
+%keep = OpLabel
+%after = OpAccessChain %scalar %data %one
+%seen_after = OpAtomicIAdd %u32 %after %one %zero %one
+%tint_value = OpLoad %v4f %tint
+%comment = OpExtInst %void %metadata 1 %tint_value %seen_after
+OpStore %color %tint_value
+OpReturn
+OpFunctionEnd

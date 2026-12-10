@@ -7,7 +7,7 @@
 // The browser half of tests/x64/gpu_remote_renderer.mjs: the SVGA renderer,
 // on this page's WebGPU, for a device in a node process at the other end of
 // the WebSocket. The frame format is described there.
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13, helper_query_draws: 14 };
 // the renderer's warnings go to the harness, for its log
 for(const method of ["warn", "error"])
 {
@@ -27,7 +27,9 @@ socket.binaryType = "arraybuffer";
 let to_renderer = null;
 let report_webgpu = params.has("webgpu_info");
 const serial_compute = params.has("serial_compute");
+const helper_query = params.has("helper_query");
 let previous_serial_count = 0;
+let previous_helper_count = 0;
 const properties = value => {
     const result = {};
     for(const key in value)
@@ -64,6 +66,12 @@ const renderer = V86SVGARenderer({
                 if(count > previous_serial_count) send(TYPES.serial_dispatches, count - previous_serial_count);
                 previous_serial_count = count;
             }
+            if(helper_query && renderer.vx)
+            {
+                const count = renderer.vx.stats.helperQueryDraws || 0;
+                if(count > previous_helper_count) send(TYPES.helper_query_draws, count - previous_helper_count);
+                previous_helper_count = count;
+            }
             if(report_webgpu && renderer.vx)
             {
                 report_webgpu = false;
@@ -91,12 +99,33 @@ const renderer = V86SVGARenderer({
         else if(message.type === "caps") send(TYPES.caps, +!!message.present | +!!message.textureCompressionBC << 1);
     },
     listen: handler => { to_renderer = handler; },
-}, { experimentalSerialCompute: serial_compute });
+}, { experimentalSerialCompute: serial_compute, experimentalPreciseOcclusion: params.has("precise_occlusion"),
+    experimentalHelperQuery: helper_query, experimentalFragmentClipDistance: params.has("clip_distances") });
 let batches = 0;
 globalThis.remoteSocket = socket;
-socket.onopen = () => {
+socket.onopen = async () => {
     status.textContent = "connected";
-    socket.send(new Uint8Array([TYPES.ready]));
+    if(!params.has("maintenance4") && !params.has("depth_clamp") && !params.has("bc_textures") && !params.has("bc_native") && !params.has("clip_distances"))
+    {
+        socket.send(new Uint8Array([TYPES.ready]));
+        return;
+    }
+    try
+    {
+        const device = await renderer.vulkanDevice();
+        let flags = 0;
+        if(device?.limits.maxBufferSize >= 2 ** 30) flags |= 1;
+        if(device?.features.has("depth-clip-control")) flags |= 2;
+        if(device?.features.has("texture-compression-bc")) flags |= 4;
+        if(device?.features.has("clip-distances")) flags |= 8;
+        if(device && !device.adapterInfo.isFallbackAdapter && ["texture-compression-bc", "texture-compression-bc-sliced-3d",
+            "texture-compression-unaligned", "texture-component-swizzle"].every(name => device.features.has(name))) flags |= 16;
+        socket.send(new Uint8Array([TYPES.ready, flags]));
+    }
+    catch(error)
+    {
+        socket.send(new Uint8Array([TYPES.lost, ...new TextEncoder().encode(String(error))]));
+    }
 };
 socket.onmessage = event => {
     const bytes = new Uint8Array(event.data);

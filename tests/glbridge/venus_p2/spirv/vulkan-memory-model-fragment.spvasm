@@ -1,0 +1,23 @@
+; spirv-as --target-env vulkan1.1 vulkan-memory-model-fragment.spvasm -o vulkan-memory-model-fragment.spv
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpExtension "SPV_KHR_vulkan_memory_model"
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %main "main" %color %output
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %color Location 0
+OpDecorate %output Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%vector = OpTypeVector %float 4
+%input_ptr = OpTypePointer Input %vector
+%output_ptr = OpTypePointer Output %vector
+%color = OpVariable %input_ptr Input
+%output = OpVariable %output_ptr Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%value = OpLoad %vector %color
+OpStore %output %value
+OpReturn
+OpFunctionEnd

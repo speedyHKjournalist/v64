@@ -62,6 +62,7 @@
         "rg11b10ufloat-renderable",
         "indirect-first-instance",
         "texture-compression-bc-sliced-3d",
+        "texture-compression-unaligned",
         // D3D11's typed UAVs of B8G8R8A8
         "bgra8unorm-storage",
         // GLES 3.0's ETC2 and EAC, GLES 3.2's ASTC (the GLES executor, src/gles/page/gles3_executor.js)

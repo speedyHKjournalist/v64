@@ -24,6 +24,22 @@ function workgroupScope(code)
     return new Uint32Array([...copy.subarray(0, index), 4 << 16 | 43, type, scope, 2, ...copy.subarray(index)]);
 }
 
+function queueFamilyScope(code)
+{
+    const copy = new Uint32Array(code);
+    const scope = copy[3]++;
+    const type = copy[instruction(copy, 43) + 1];
+    for(let i = 5; i < copy.length; i += copy[i] >>> 16)
+    {
+        const op = copy[i] & 0xFFFF;
+        if(op === 225) copy[i + 1] = scope; // OpMemoryBarrier
+        if(op === 227) copy[i + 4] = scope; // OpAtomicLoad
+        if(op === 228) copy[i + 2] = scope; // OpAtomicStore
+    }
+    const index = instruction(copy, 54);
+    return new Uint32Array([...copy.subarray(0, index), 4 << 16 | 43, type, scope, 5, ...copy.subarray(index)]);
+}
+
 function withLoop(code)
 {
     const entry = instruction(code, 248) + 2;
@@ -64,11 +80,12 @@ function stalledCounter(code)
 
 async function serialCase({ check, device, readBytes }, options)
 {
-    const { fixture, width, groups, expected, negative } = options;
+    const { fixture, width, groups, expected, negative, transform } = options;
     const url = new URL("./spirv/" + fixture + ".spv", import.meta.url);
     const response = await fetch(url);
     check(response.ok, "Could not load serial compute SPIR-V fixture");
-    const code = new Uint32Array(await response.arrayBuffer());
+    const source = new Uint32Array(await response.arrayBuffer());
+    const code = transform ? transform(source) : source;
     const nagaUrl = new URL("../../../build/glbridge/vx_naga.wasm", import.meta.url).href;
     const executor = new globalThis.V86VXExecutor.VXExecutor({ device, nagaUrl, experimentalSerialCompute: true });
     let rid = 0;
@@ -148,6 +165,16 @@ export function runSerialCompute(context)
         fixture: "vulkan-device-scope-serial", width: 2, groups: 2,
         expected: { payload: [20, 24, 120, 124], observed: [0xffffffff, 20, 24, 120] },
         negative: code => [[workgroupScope(code), "unsupported scope"], [withLoop(code), "unverified bounded loop"]],
+    });
+}
+
+export function runQueueFamily(context)
+{
+    return serialCase(context, {
+        fixture: "vulkan-device-scope-serial", width: 2, groups: 2,
+        transform: queueFamilyScope,
+        expected: { payload: [20, 24, 120, 124], observed: [0xffffffff, 20, 24, 120] },
+        negative: code => [[workgroupScope(code), "unsupported scope"]],
     });
 }
 

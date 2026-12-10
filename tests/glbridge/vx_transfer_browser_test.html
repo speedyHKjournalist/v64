@@ -10,6 +10,7 @@
 // (copies, fills, updates, buffer-image copies of WebGPU's pitch and of
 // others, clears, blits, resolves), and readbacks of memory.
 import { GXWriter, VX, VX_MAGIC, QUERY_REGION_BYTES } from "../../src/graphics_adapters/renderer_protocol.js";
+import { testMirrorClamp } from "./venus_p2/mirror-clamp.mjs";
 
 const result = document.getElementById("result");
 const checks = [];
@@ -722,6 +723,21 @@ const f32 = v => new Uint32Array(new Float32Array([v]).buffer)[0];
         const depth_read = Array.from(new Float32Array((await read(ZOUT, 0, 24)).buffer), x => Math.round(x * 100) / 100).join();
         check(depth_read === "0.6,0,0,1,0.6,1", "a depth view sampled as a float texture: " + depth_read + " (" + renderer.vx.warnings.join("; ") + ")");
 
+        // Sample the same depth view with a less-than comparison sampler at references 0.5 and 0.75.
+        const CMP_SPV = Uint8Array.from(atob("AwIjBwAAAQAcAAAAJgAAAAAAAAARAAIAAQAAAAoACwBTUFZfS0hSX3N0b3JhZ2VfYnVmZmVyX3N0b3JhZ2VfY2xhc3MAAAAACwAGAAEAAABHTFNMLnN0ZC40NTAAAAAADgADAAAAAAABAAAADwAFAAUAAAAPAAAAbWFpbgAAAAAQAAYADwAAABEAAAABAAAAAQAAAAEAAABHAAQABgAAAAYAAAAEAAAARwAEAAcAAAAiAAAAAAAAAEcABAAHAAAAIQAAAAAAAABHAAQACQAAACIAAAAAAAAARwAEAAkAAAAhAAAAAQAAAEcABAALAAAAIgAAAAAAAABHAAQACwAAACEAAAACAAAARwADAAwAAAACAAAASAAFAAwAAAAAAAAAIwAAAAAAAAATAAIAAgAAABYAAwAEAAAAIAAAABkACQADAAAABAAAAAEAAAABAAAAAAAAAAAAAAABAAAAAAAAABoAAgAFAAAAHQADAAYAAAAEAAAAIAAEAAgAAAAAAAAAAwAAADsABAAIAAAABwAAAAAAAAAgAAQACgAAAAAAAAAFAAAAOwAEAAoAAAAJAAAAAAAAAB4AAwAMAAAABgAAACAABAANAAAADAAAAAwAAAA7AAQADQAAAAsAAAAMAAAAIQADABAAAAACAAAAIAAEABMAAAAMAAAABgAAABUABAAVAAAAIAAAAAAAAAArAAQAFQAAABQAAAAAAAAAKwAEAAQAAAAXAAAAAAAAPxcABAAYAAAABAAAAAIAAAAsAAUAGAAAABkAAAAXAAAAFwAAACsABAAEAAAAGgAAAAAAQD8gAAQAHAAAAAwAAAAEAAAAGwADAB0AAAADAAAAKwAEAAQAAAAgAAAAAAAAACsABAAVAAAAJAAAAAEAAAA2AAUAAgAAAA8AAAAAAAAAEAAAAPgAAgAOAAAAPQAEAAMAAAARAAAABwAAAD0ABAAFAAAAEgAAAAkAAABBAAUAEwAAABYAAAALAAAAFAAAAPkAAgAbAAAA+AACABsAAABWAAUAHQAAAB4AAAARAAAAEgAAAFoACAAEAAAAHwAAAB4AAAAZAAAAFwAAAAIAAAAgAAAAQQAFABwAAAAhAAAAFgAAABQAAAA+AAMAIQAAAB8AAABWAAUAHQAAACIAAAARAAAAEgAAAFoACAAEAAAAIwAAACIAAAAZAAAAGgAAAAIAAAAgAAAAQQAFABwAAAAlAAAAFgAAACQAAAA+AAMAJQAAACMAAAD9AAEAOAABAA=="), c => c.charCodeAt(0));
+        const CMPSH = 254, CMPPIPE = 255, CMPSAMPLER = 256;
+        w.command(VX.SHADER_CREATE, [CMPSH, CMP_SPV.length], CMP_SPV);
+        w.command(VX.PIPELINE_CREATE, [CMPPIPE], json({ kind: "compute", stages: [{ shader: CMPSH, stage: 32, entry: "main", constants: {} }],
+            set_count: 1, push_size: 0 }));
+        w.command(VX.SAMPLER_CREATE, [CMPSAMPLER, 0, 0, 0, 2, 2, 2, 0, 0, 1, 1, 0, 0]);
+        w.command(VX.BEGIN, []);
+        w.command(VX.BIND_PIPELINE, [CMPPIPE]);
+        w.command(VX.SET_BIND_GROUP, [1 << 16 | 0, 3, 0, 0, 2, DRV, 0, 0, 0, 0, 1, 0, 0, 0, CMPSAMPLER, 0, 0, 0, 2, 0, 7, ZOUT, 0, 0, 0, 256]);
+        w.command(VX.DISPATCH, [1, 1, 1]);
+        w.command(VX.END, []);
+        const compared = new Float32Array((await read(ZOUT, 0, 8)).buffer).join();
+        check(compared === "1,0", "depth comparison sampling: " + compared + " (" + renderer.vx.warnings.join("; ") + ")");
+
         // A snapshot's stencil back into its texture (TEXTURE_WRITE of the stencil aspect), then copied out
         const SW = 210, SWM = 211;
         w.command(VX.TEXTURE_CREATE, [SW, 129, 1, 4, 2, 1, 1, 1, 1, 0x23, 0]);
@@ -774,6 +790,7 @@ const f32 = v => new Uint32Array(new Float32Array([v]).buffer)[0];
         w.command(VX.END, []);
         const wrapped = Array.from(new Uint32Array((await read(COUT, 0, 8)).buffer)).join();
         check(wrapped === "200,311", "integer images sampled with samplers that repeat: " + wrapped + " (" + renderer.vx.warnings.join("; ") + ")");
+        await testMirrorClamp({ w, VX, json, f32, read, check, vertex: SVS });
 
         // Depth from a memory into D32_SFLOAT and D24_UNORM_S8_UINT images (WebGPU
         // copies buffers into depth16unorm only: a draw writing frag_depth), and
@@ -888,6 +905,113 @@ const f32 = v => new Uint32Array(new Float32Array([v]).buffer)[0];
         const rdepth = new Uint32Array(rsback.buffer, 0, 16), rstencil = Array.from(rsback.slice(128, 144));
         check(Array.from(rdepth).every(v => Math.abs(v - 0x400000) <= 1) && rstencil.every(v => v === 0x5A),
             "depth and stencil resolved: " + rdepth[0] + " " + rstencil[0] + " (" + renderer.vx.warnings.join("; ") + ")");
+
+        // Compute storage writes keyed by global_invocation_id.x. LocalSizeId uses
+        // SpecId 8 for X (default 3) and OpConstant 1 for Y and Z. Make two
+        // pipelines from the same shader to check per-pipeline specialization.
+        const LOCAL_SIZE_SPV = Uint8Array.from(atob("AwIjBwACAQAcAAAAGgAAAAAAAAARAAIAAQAAAAoACwBTUFZfS0hSX3N0b3JhZ2VfYnVmZmVyX3N0b3JhZ2VfY2xhc3MAAAAACwAGAAEAAABHTFNMLnN0ZC40NTAAAAAADgADAAAAAAABAAAADwAGAAUAAAANAAAAbWFpbgAAAAAKAAAASwEGAA0AAAAmAAAAGQAAABIAAAASAAAARwAEAAQAAAAGAAAABAAAAEcABAAGAAAAIgAAAAAAAABHAAQABgAAACEAAAAAAAAARwADAAcAAAACAAAASAAFAAcAAAAAAAAAIwAAAAAAAABHAAQACgAAAAsAAAAcAAAARwAEABkAAAABAAAACAAAABMAAgACAAAAFQAEAAMAAAAgAAAAAAAAAB0AAwAEAAAAAwAAABcABAAFAAAAAwAAAAMAAAAeAAMABwAAAAQAAAAgAAQACAAAAAwAAAAHAAAAOwAEAAgAAAAGAAAADAAAACAABAALAAAAAQAAAAUAAAA7AAQACwAAAAoAAAABAAAAIQADAA4AAAACAAAAIAAEAA8AAAAMAAAABAAAACsABAADAAAAEAAAAAAAAAArAAQAAwAAABIAAAABAAAAIAAEABUAAAAMAAAAAwAAADIABAADAAAAGQAAAAMAAAA2AAUAAgAAAA0AAAAAAAAADgAAAPgAAgAJAAAAPQAEAAUAAAAMAAAACgAAAEEABQAPAAAAEQAAAAYAAAAQAAAA+QACABMAAAD4AAIAEwAAAFEABQADAAAAFAAAAAwAAAAAAAAAUQAFAAMAAAAWAAAADAAAAAAAAACAAAUAAwAAABcAAAAWAAAAEgAAAEEABQAVAAAAGAAAABEAAAAUAAAAPgADABgAAAAXAAAA/QABADgAAQA="), c => c.charCodeAt(0));
+        const LSH = 250, LPIPE = 251, LMEM = 253;
+        w.command(VX.MEMORY_CREATE, [LMEM, 256, 0]);
+        w.command(VX.SHADER_CREATE, [LSH, LOCAL_SIZE_SPV.length], LOCAL_SIZE_SPV);
+        for(const [index, width] of [3, 5].entries())
+        {
+            w.command(VX.PIPELINE_CREATE, [LPIPE + index], json({ kind: "compute",
+                stages: [{ shader: LSH, stage: 32, entry: "main", constants: index ? { 8: width } : {} }], set_count: 1, push_size: 0 }));
+            w.command(VX.MEMORY_WRITE, [LMEM, 0, 0, 256], new Uint8Array(256));
+            w.command(VX.BEGIN, []);
+            w.command(VX.BIND_PIPELINE, [LPIPE + index]);
+            w.command(VX.SET_BIND_GROUP, [1 << 16 | 0, 1, 0, 0, 7, LMEM, 0, 0, 0, 256]);
+            w.command(VX.DISPATCH, [2, 1, 1]);
+            w.command(VX.END, []);
+            const result = new Uint32Array((await read(LMEM, 0, 48)).buffer);
+            check(result.every((value, i) => value === (i < 2 * width ? i + 1 : 0)),
+                "LocalSizeId " + width + ": " + result.join() + " (" + renderer.vx.warnings.join("; ") + ")");
+        }
+
+        // The same storage writes, with LocalSizeId.x supplied by an IAdd
+        // specialization expression. Store the exact bits of QuantizeToF16
+        // in a write-only storage buffer.
+        const SPEC_SPV = Uint8Array.from(atob("AwIjBwACAQAcAAAAHwAAAAAAAAARAAIAAQAAAAoACwBTUFZfS0hSX3N0b3JhZ2VfYnVmZmVyX3N0b3JhZ2VfY2xhc3MAAAAACwAGAAEAAABHTFNMLnN0ZC40NTAAAAAADgADAAAAAAABAAAADwAGAAUAAAANAAAAbWFpbgAAAAAKAAAASwEGAA0AAAAmAAAAHgAAABIAAAASAAAARwAEAAQAAAAGAAAABAAAAEcABAAGAAAAIgAAAAAAAABHAAQABgAAACEAAAAAAAAARwADAAcAAAACAAAASAAFAAcAAAAAAAAAIwAAAAAAAABHAAQACgAAAAsAAAAcAAAARwAEABkAAAABAAAACAAAAEcABAAbAAAAAQAAAAkAAABIAAQABwAAAAAAAAAZAAAAEwACAAIAAAAVAAQAAwAAACAAAAAAAAAAHQADAAQAAAADAAAAFwAEAAUAAAADAAAAAwAAAB4AAwAHAAAABAAAACAABAAIAAAADAAAAAcAAAA7AAQACAAAAAYAAAAMAAAAIAAEAAsAAAABAAAABQAAADsABAALAAAACgAAAAEAAAAhAAMADgAAAAIAAAAgAAQADwAAAAwAAAAEAAAAKwAEAAMAAAAQAAAAAAAAACsABAADAAAAEgAAAAEAAAAgAAQAFQAAAAwAAAADAAAAMgAEAAMAAAAZAAAAAwAAABYAAwAaAAAAIAAAADIABAAaAAAAGwAAAAAAoD80AAUAGgAAABwAAAB0AAAAGwAAADQABgADAAAAHgAAAIAAAAAZAAAAEgAAADYABQACAAAADQAAAAAAAAAOAAAA+AACAAkAAAA9AAQABQAAAAwAAAAKAAAAQQAFAA8AAAARAAAABgAAABAAAAD5AAIAEwAAAPgAAgATAAAAUQAFAAMAAAAUAAAADAAAAAAAAABRAAUAAwAAABYAAAAMAAAAAAAAAIAABQADAAAAFwAAABYAAAASAAAAQQAFABUAAAAYAAAAEQAAABQAAAB8AAQAAwAAAB0AAAAcAAAAPgADABgAAAAdAAAA/QABADgAAQA="), c => c.charCodeAt(0));
+        const QSH = 590, QPIPE = 591;
+        w.command(VX.SHADER_CREATE, [QSH, SPEC_SPV.length], SPEC_SPV);
+        for(const [index, value] of [undefined, 0x47800000, 0x7FC00000].entries())
+        {
+            const width = index ? 5 : 4;
+            const constants = index ? { 8: width - 1, 9: value } : {};
+            w.command(VX.PIPELINE_CREATE, [QPIPE + index], json({ kind: "compute",
+                stages: [{ shader: QSH, stage: 32, entry: "main", constants }], set_count: 1, push_size: 0 }));
+            w.command(VX.MEMORY_WRITE, [LMEM, 0, 0, 256], new Uint8Array(256));
+            w.command(VX.BEGIN, []);
+            w.command(VX.BIND_PIPELINE, [QPIPE + index]);
+            w.command(VX.SET_BIND_GROUP, [1 << 16 | 0, 1, 0, 0, 7, LMEM, 0, 0, 0, 256]);
+            w.command(VX.DISPATCH, [2, 1, 1]);
+            w.command(VX.END, []);
+            const result = new Uint32Array((await read(LMEM, 0, 48)).buffer);
+            const expected = [0x3FA00000, 0x7F800000, 0x7FC00000][index];
+            check(result.every((data, i) => data === (i < 2 * width ? expected : 0)),
+                "specialization IAdd/QuantizeToF16 " + index + ": " + result.join() + " (" + renderer.vx.warnings.join("; ") + ")");
+        }
+
+        // Render three views into independently allocated 4x RGBA8 color layers and
+        // resolve them into a single-sampled array. Start at layer one and use a sparse mask.
+        const MSARRAY = 260, MSVIEW = 261, RSARRAY = 262, RSVIEW = 263, MVPIPE = 264, MVMEM = 265;
+        const mask = 0b10101, layers = 6, layerBytes = 1024;
+        w.command(VX.TEXTURE_CREATE, [MSARRAY, 37, 1, 4, 4, 1, 1, layers, 4, 0x10, 0]);
+        w.command(VX.TEXTURE_CREATE, [RSARRAY, 37, 1, 4, 4, 1, 1, layers, 1, 0x13, 0]);
+        w.command(VX.VIEW_CREATE, [MSVIEW, MSARRAY, 5, 37, 1, 0, 1, 1, 5, 0, 0, 0, 0]);
+        w.command(VX.VIEW_CREATE, [RSVIEW, RSARRAY, 5, 37, 1, 0, 1, 1, 5, 0, 0, 0, 0]);
+        w.command(VX.MEMORY_CREATE, [MVMEM, layers * layerBytes, 0]);
+        w.command(VX.PIPELINE_CREATE, [MVPIPE], json({ kind: "graphics", view_mask: mask,
+            stages: [{ shader: SVS, stage: 1, entry: "main", constants: {} }, { shader: SFS, stage: 16, entry: "main", constants: {} }],
+            buffers: [], attributes: [], topology: 4, cull: 0, front: 0, samples: 4, sample_mask: 0xFFFFFFFF,
+            depth_format: 0, targets: [{ format: 37, blend: false, write_mask: 15 }], dynamic: [], blend_constants: [0, 0, 0, 0],
+            viewport: { x: 0, y: 0, width: 4, height: 4, minDepth: 0, maxDepth: 1 },
+            scissor: { offset: { x: 0, y: 0 }, extent: { width: 2, height: 4 } }, set_count: 0, push_size: 0 }));
+        w.command(VX.BEGIN, []);
+        w.command(VX.CLEAR_IMAGE, [RSARRAY, 1, 0, 1, 0, layers, 0, 0, f32(1), f32(1)]);
+        w.command(VX.BEGIN_PASS, [], json({ colors: [{ view: MSVIEW, load: 1, store: 0, clear: [f32(1), 0, 0, f32(1)], resolve: RSVIEW }],
+            width: 4, height: 4, view_mask: mask }));
+        w.command(VX.BIND_PIPELINE, [MVPIPE]);
+        w.command(VX.DRAW, [4, 1, 0, 0]);
+        w.command(VX.END_PASS, []);
+        w.command(VX.COPY_BUFFER_IMAGE, [0, MVMEM, 0, 0, 64, 4, RSARRAY, 1, 0, 0, layers, 0, 0, 0, 4, 4, 1]);
+        w.command(VX.END, []);
+        const multiviewBytes = await read(MVMEM, 0, layers * layerBytes);
+        for(let layer = 0; layer < layers; layer++)
+        {
+            const top = layer * layerBytes;
+            const left = multiviewBytes.slice(top, top + 4).join();
+            const right = multiviewBytes.slice(top + 8, top + 12).join();
+            const active = layer === 1 || layer === 3 || layer === 5;
+            check(left === (active ? "0,255,0,255" : "0,0,255,255") && right === (active ? "255,0,0,255" : "0,0,255,255"),
+                "4x multiview resolve layer " + layer + ": " + left + " / " + right + " (" + renderer.vx.warnings.join("; ") + ")");
+        }
+
+        // Native R32Float multisampling stores each RGBA32Float component separately.
+        // Replace only samples 0 and 2, then verify the resolve and the HDR component.
+        const FLOAT_MS = 267, FLOAT_MSV = 268, FLOAT_RS = 269, FLOAT_RSV = 270, FLOAT_PIPE = 271;
+        w.command(VX.TEXTURE_CREATE, [FLOAT_MS, 109, 1, 2, 2, 1, 1, 1, 4, 0x10, 0]);
+        w.command(VX.TEXTURE_CREATE, [FLOAT_RS, 109, 1, 2, 2, 1, 1, 1, 1, 0x11, 0]);
+        w.command(VX.VIEW_CREATE, [FLOAT_MSV, FLOAT_MS, 1, 109, 1, 0, 1, 0, 1, 0, 0, 0, 0]);
+        w.command(VX.VIEW_CREATE, [FLOAT_RSV, FLOAT_RS, 1, 109, 1, 0, 1, 0, 1, 0, 0, 0, 0]);
+        w.command(VX.PIPELINE_CREATE, [FLOAT_PIPE], json({ kind: "graphics",
+            stages: [{ shader: SVS, stage: 1, entry: "main", constants: {} }, { shader: SFS, stage: 16, entry: "main", constants: {} }],
+            buffers: [], attributes: [], topology: 4, samples: 4, sample_mask: 5, depth_format: 0,
+            targets: [{ format: 109, blend: false, write_mask: 15 }], dynamic: [], blend_constants: [0, 0, 0, 0], set_count: 0, push_size: 0,
+            viewport: { x: 0, y: 0, width: 2, height: 2, minDepth: 0, maxDepth: 1 },
+            scissor: { offset: { x: 0, y: 0 }, extent: { width: 2, height: 2 } } }));
+        w.command(VX.BEGIN, []);
+        w.command(VX.BEGIN_PASS, [], json({ colors: [{ view: FLOAT_MSV, load: 1, store: 0,
+            clear: [f32(131072), f32(0.125), f32(2.75), f32(1)], resolve: FLOAT_RSV }], width: 2, height: 2 }));
+        w.command(VX.BIND_PIPELINE, [FLOAT_PIPE]);
+        w.command(VX.DRAW, [4, 1, 0, 0]);
+        w.command(VX.END_PASS, []);
+        w.command(VX.COPY_BUFFER_IMAGE, [0, MVMEM, 0, 0, 16, 2, FLOAT_RS, 1, 0, 0, 1, 0, 0, 0, 2, 2, 1]);
+        w.command(VX.END, []);
+        const floatResult = new Float32Array((await read(MVMEM, 0, 512)).buffer);
+        const pixels = [0, 4, 64, 68].map(start => floatResult.slice(start, start + 4).join());
+        check(pixels.every(pixel => pixel === "65536,0.5625,1.375,1"),
+            "RGBA32Float sample-mask resolve above float16 range: " + pixels.join(" / ") + " (" + renderer.vx.warnings.join("; ") + ")");
 
         // DESTROY, then a read of what is gone fails
         w.command(VX.DESTROY, [A]);

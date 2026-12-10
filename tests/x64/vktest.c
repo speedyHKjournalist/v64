@@ -27,6 +27,7 @@ int memcmp(const void *, const void *, size_t);
 int strcmp(const char *, const char *);
 int fflush(void *);
 int setvbuf(void *, char *, int, size_t);
+int posix_memalign(void **, size_t, size_t);
 extern void *stdout;
 
 // the start: what musl's crt1 does
@@ -48,15 +49,21 @@ __attribute__((used)) void start_c(long *p)
 
 static VkInstance instance;
 static VkPhysicalDevice physical;
+static VkDriverId driver_id;
 static VkDevice device;
 static VkQueue queue;
 static VkCommandPool pool;
 static int dynamic_rendering;
 /** flat_pipeline's for dynamic rendering: VkPipelineRenderingCreateInfo, no render pass */
 static const void *flat_next;
+static VkPolygonMode flat_polygon = VK_POLYGON_MODE_FILL;
 static VkPhysicalDeviceMemoryProperties memory_properties;
 static int failures;
 static int timeline_semaphores, address_probe, host_copy_probe, transfer_queue_probe;
+static int memory_model_probe, device_scope_probe, fragment_atomic_probe;
+static int sample_rate_probe;
+static int non_solid_index_probe;
+static int sync2_probe, separate_layouts_probe, maintenance4_probe;
 static uint32_t transfer_family;
 static VkQueue transfer_queue;
 static uint32_t requested_api = VK_API_VERSION_1_1;
@@ -128,11 +135,14 @@ static int setup(void)
     if(!extensions) return 1;
     r = vkEnumerateDeviceExtensionProperties(physical, 0, &extension_count, extensions);
     int driver_properties = props.apiVersion >= VK_API_VERSION_1_2;
+    int sync2_extension = 0, copy2_extension = 0;
     for(uint32_t i = 0; i < extension_count; i++)
     {
         if(!strcmp(extensions[i].extensionName, "VK_KHR_timeline_semaphore")) timeline_semaphores = 1;
         if(!strcmp(extensions[i].extensionName, "VK_KHR_dynamic_rendering")) dynamic_rendering = 1;
         if(!strcmp(extensions[i].extensionName, "VK_KHR_driver_properties")) driver_properties = 1;
+        if(!strcmp(extensions[i].extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) sync2_extension = 1;
+        if(!strcmp(extensions[i].extensionName, VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME)) copy2_extension = 1;
     }
     free(extensions);
     CHECK(r);
@@ -141,15 +151,44 @@ static int setup(void)
         VkPhysicalDeviceDriverProperties driver = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
         VkPhysicalDeviceProperties2 props2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver };
         vkGetPhysicalDeviceProperties2(physical, &props2);
+        driver_id = driver.driverID;
         printf("VKTEST driver %u %s\n", (unsigned)driver.driverID, driver.driverName);
     }
 
     // Promoted features still have to be explicitly enabled on the device.
-    const char *enabled[8];
+    const char *enabled[10];
     uint32_t enabled_count = 0;
     void *chain = 0;
     VkPhysicalDeviceDynamicRenderingFeatures dynamic_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+    VkPhysicalDeviceSynchronization2Features sync2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES };
+    VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures separate_layouts = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES };
+    VkPhysicalDeviceVulkan12Features core12_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .subgroupBroadcastDynamicId = VK_TRUE, .imagelessFramebuffer = VK_TRUE, .uniformBufferStandardLayout = VK_TRUE,
+        .shaderSubgroupExtendedTypes = VK_TRUE, .separateDepthStencilLayouts = VK_TRUE, .hostQueryReset = VK_TRUE, .timelineSemaphore = VK_TRUE };
+    VkPhysicalDeviceVulkan11Features core11_features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+        .multiview = VK_TRUE };
+    VkPhysicalDeviceMaintenance4Features maintenance4 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES };
+    if(maintenance4_probe)
+    {
+        maintenance4.pNext = chain;
+        chain = &maintenance4;
+    }
+    if(separate_layouts_probe)
+    {
+        separate_layouts.pNext = chain;
+        chain = &separate_layouts;
+    }
+    if(sync2_probe)
+    {
+        if(!core_dynamic && (!sync2_extension || !copy2_extension))
+        {
+            printf("VKTEST synchronization2 and copy_commands2 extensions required\n");
+            return 1;
+        }
+        sync2.pNext = chain;
+        chain = &sync2;
+    }
     if(dynamic_rendering || core_dynamic)
     {
         dynamic_features.pNext = chain;
@@ -162,6 +201,8 @@ static int setup(void)
     }
     VkPhysicalDeviceBufferDeviceAddressFeatures addr = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES };
     if(address_probe) { addr.pNext = chain; chain = &addr; }
+    VkPhysicalDeviceVulkanMemoryModelFeatures memory_model = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES };
+    if(memory_model_probe) { memory_model.pNext = chain; chain = &memory_model; }
     VkPhysicalDeviceHostImageCopyFeaturesEXT host_copy = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_FEATURES_EXT };
     if(host_copy_probe) { host_copy.pNext = chain; chain = &host_copy; }
     VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = chain };
@@ -169,6 +210,51 @@ static int setup(void)
     dynamic_rendering = dynamic_features.dynamicRendering;
     timeline_semaphores = timeline_features.timelineSemaphore;
     chain = 0;
+    if(maintenance4_probe)
+    {
+        if(!maintenance4.maintenance4)
+        {
+            printf("VKTEST maintenance4 feature required\n");
+            return 1;
+        }
+        if(!core_dynamic) enabled[enabled_count++] = VK_KHR_MAINTENANCE_4_EXTENSION_NAME;
+        maintenance4.pNext = chain;
+        chain = &maintenance4;
+    }
+    if(separate_layouts_probe)
+    {
+        if(!separate_layouts.separateDepthStencilLayouts)
+        {
+            printf("VKTEST separateDepthStencilLayouts feature required\n");
+            return 1;
+        }
+        if(!core_timeline)
+        {
+            enabled[enabled_count++] = VK_KHR_SEPARATE_DEPTH_STENCIL_LAYOUTS_EXTENSION_NAME;
+            if(!dynamic_rendering)
+            {
+                enabled[enabled_count++] = VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME;
+                enabled[enabled_count++] = VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME;
+            }
+            separate_layouts.pNext = chain;
+            chain = &separate_layouts;
+        }
+    }
+    if(sync2_probe)
+    {
+        if(!sync2.synchronization2 || !timeline_semaphores)
+        {
+            printf("VKTEST synchronization2 and timelineSemaphore features required\n");
+            return 1;
+        }
+        if(!core_dynamic)
+        {
+            enabled[enabled_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+            enabled[enabled_count++] = VK_KHR_COPY_COMMANDS_2_EXTENSION_NAME;
+        }
+        sync2.pNext = chain;
+        chain = &sync2;
+    }
     if(dynamic_rendering)
     {
         if(!core_dynamic) enabled[enabled_count++] = "VK_KHR_dynamic_rendering";
@@ -180,7 +266,13 @@ static int setup(void)
         dynamic_features.pNext = chain;
         chain = &dynamic_features;
     }
-    if(timeline_semaphores)
+    if(core_timeline)
+    {
+        core12_features.pNext = chain;
+        core11_features.pNext = &core12_features;
+        chain = &core11_features;
+    }
+    else if(timeline_semaphores)
     {
         if(!core_timeline) enabled[enabled_count++] = "VK_KHR_timeline_semaphore";
         timeline_features.pNext = chain;
@@ -194,6 +286,20 @@ static int setup(void)
         chain = &addr;
         enabled[enabled_count++] = "VK_KHR_buffer_device_address";
     }
+    if(memory_model_probe)
+    {
+        const int want_device_scope = address_probe || device_scope_probe;
+        if(!memory_model.vulkanMemoryModel || (want_device_scope && !memory_model.vulkanMemoryModelDeviceScope))
+        {
+            printf("VKTEST requested Vulkan memory model features unavailable\n");
+            return 1;
+        }
+        memory_model.vulkanMemoryModelDeviceScope = want_device_scope;
+        memory_model.vulkanMemoryModelAvailabilityVisibilityChains = VK_FALSE;
+        memory_model.pNext = chain;
+        chain = &memory_model;
+        enabled[enabled_count++] = VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME;
+    }
     if(host_copy_probe)
     {
         if(!host_copy.hostImageCopy) { printf("VKTEST hostImageCopy unavailable\n"); return 1; }
@@ -203,9 +309,27 @@ static int setup(void)
         enabled[enabled_count++] = VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME;
         enabled[enabled_count++] = VK_EXT_HOST_IMAGE_COPY_EXTENSION_NAME;
     }
+    VkPhysicalDeviceFeatures enabled_features = { .sampleRateShading = sample_rate_probe,
+        .fragmentStoresAndAtomics = fragment_atomic_probe, .fillModeNonSolid = non_solid_index_probe };
+    if(non_solid_index_probe && !features.features.fillModeNonSolid)
+    {
+        printf("VKTEST fillModeNonSolid unavailable\n");
+        return 1;
+    }
+    if(sample_rate_probe && !features.features.sampleRateShading)
+    {
+        printf("VKTEST sampleRateShading unavailable\n");
+        return 1;
+    }
+    if(fragment_atomic_probe && !features.features.fragmentStoresAndAtomics)
+    {
+        printf("VKTEST fragmentStoresAndAtomics unavailable\n");
+        return 1;
+    }
     VkDeviceCreateInfo device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = transfer_family ? 2 : 1, .pQueueCreateInfos = queue_info,
-        .pNext = chain, .enabledExtensionCount = enabled_count, .ppEnabledExtensionNames = enabled };
+        .pNext = chain, .enabledExtensionCount = enabled_count, .ppEnabledExtensionNames = enabled,
+        .pEnabledFeatures = sample_rate_probe || fragment_atomic_probe || non_solid_index_probe ? &enabled_features : 0 };
     CHECK(vkCreateDevice(physical, &device_info, 0, &device));
     vkGetDeviceQueue(device, 0, 0, &queue);
     if(transfer_family)
@@ -626,8 +750,9 @@ static int test_fence(void)
 static int test_timeline(void)
 {
     if(!timeline_semaphores) { EXPECT(0, "VK_KHR_timeline_semaphore is not there"); return 0; }
+    const uint64_t initial = 0x0020000000000011ull;
     VkSemaphoreTypeCreateInfo type = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-        .initialValue = 0 };
+        .initialValue = initial };
     VkSemaphoreCreateInfo info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &type };
     VkSemaphore timeline;
     CHECK(vkCreateSemaphore(device, &info, 0, &timeline));
@@ -636,7 +761,7 @@ static int test_timeline(void)
     VkCommandBuffer cb = begin();
     vkCmdFillBuffer(cb, b.buffer, 0, 256, 0x12345678);
     vkEndCommandBuffer(cb);
-    uint64_t wait = 1, signal = 2;
+    uint64_t wait = initial + 1, signal = initial + 2;
     VkTimelineSemaphoreSubmitInfo values = { .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
         .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &wait, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &signal };
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -649,16 +774,16 @@ static int test_timeline(void)
     if(!get || !host_signal || !host_wait) { EXPECT(0, "no timeline semaphore functions"); return 0; }
     CHECK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
     uint64_t value = 99;
-    get(device, timeline, &value);
-    EXPECT(value == 0, "nothing signaled yet");
+    CHECK(get(device, timeline, &value));
+    EXPECT(value == initial, "nothing signaled yet and initial timeline value is exact");
     VkSemaphoreWaitInfo wait_info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &signal };
     EXPECT(host_wait(device, &wait_info, 1000 * 1000) == VK_TIMEOUT, "the submission waits for the host");
     EXPECT(((uint32_t *)b.map)[0] == 0, "and its work is not done");
-    VkSemaphoreSignalInfo signal_info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = timeline, .value = 1 };
+    VkSemaphoreSignalInfo signal_info = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, .semaphore = timeline, .value = wait };
     CHECK(host_signal(device, &signal_info));
     CHECK(host_wait(device, &wait_info, 30ull * 1000 * 1000 * 1000));
-    get(device, timeline, &value);
-    EXPECT(value == 2, "the submission signaled 2");
+    CHECK(get(device, timeline, &value));
+    EXPECT(value == signal, "the submission's signal value is exact");
     EXPECT(((uint32_t *)b.map)[63] == 0x12345678, "after the host's signal, the work is done");
     vkFreeCommandBuffers(device, pool, 1, &cb);
     vkDestroySemaphore(device, timeline, 0);
@@ -882,7 +1007,9 @@ static Pipeline flat_pipeline(Target *t, VkPrimitiveTopology topology, int depth
     VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p.set_layout,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &push };
     vkCreatePipelineLayout(device, &layout_info, 0, &p.layout);
-    VkShaderModule vs = shader(SPV_flat_vert, sizeof SPV_flat_vert), fs = shader(SPV_flat_frag, sizeof SPV_flat_frag);
+    VkShaderModule vs = shader(SPV_flat_vert, sizeof SPV_flat_vert);
+    VkShaderModule fs = memory_model_probe ? shader(SPV_vulkan_memory_model_frag, sizeof SPV_vulkan_memory_model_frag) :
+        shader(SPV_flat_frag, sizeof SPV_flat_frag);
     VkPipelineShaderStageCreateInfo stages[2] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main" },
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main" },
@@ -894,7 +1021,7 @@ static Pipeline flat_pipeline(Target *t, VkPrimitiveTopology topology, int depth
     VkPipelineInputAssemblyStateCreateInfo assembly = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = topology };
     VkPipelineViewportStateCreateInfo viewport = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1 };
     VkPipelineRasterizationStateCreateInfo raster = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1 };
+        .polygonMode = flat_polygon, .cullMode = VK_CULL_MODE_NONE, .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1 };
     VkPipelineMultisampleStateCreateInfo ms = { .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = t->samples > 1 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT };
     VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -1028,6 +1155,58 @@ static int test_depth(void)
     return 0;
 }
 
+static int test_non_solid_index(void)
+{
+    Target t = target(0, 1, (VkClearColorValue){ 0 });
+    flat_polygon = VK_POLYGON_MODE_LINE;
+    Pipeline p = flat_pipeline(&t, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0, 0);
+    flat_polygon = VK_POLYGON_MODE_FILL;
+    if(!p.pipeline) return 1;
+    Buffer vertices = buffer(6 * 28, 1), indices = buffer(64, 1), ubo = buffer(256, 1), out = buffer(SIZE * SIZE * 4, 1);
+    const uint16_t indices16[] = { 999, 111, 77, 21, 22, 23 };
+    const uint32_t indices32[] = { 80000, 90000, 131106, 131107, 131108 };
+    memcpy(indices.map, indices16, sizeof indices16);
+    memcpy(indices.map + 32, indices32, sizeof indices32);
+    const float tint[4] = { 1, 1, 1, 1 }, push[4] = { 0, 0, 1, 0 };
+    memcpy(ubo.map, tint, sizeof tint);
+    const int coordinates[6][2] = {{ 8, 8 }, { 24, 8 }, { 8, 24 }, { 40, 32 }, { 56, 32 }, { 40, 48 }};
+    float *v = (float *)vertices.map;
+    for(int i = 0; i < 6; i++, v += 7)
+    {
+        v[0] = (2 * coordinates[i][0] + 1) / (float)SIZE - 1;
+        v[1] = (2 * coordinates[i][1] + 1) / (float)SIZE - 1;
+        v[2] = 0.5f;
+        v[3] = i < 3;
+        v[4] = i >= 3;
+        v[5] = 0;
+        v[6] = 1;
+    }
+    VkDescriptorPool pool;
+    VkDescriptorSet set = uniform_set(&p, &pool, &ubo);
+    VkCommandBuffer cb = begin();
+    begin_pass(cb, &t, 0, 0, 0);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &set, 0, 0);
+    vkCmdPushConstants(cb, p.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, push);
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cb, 0, 1, &vertices.buffer, &offset);
+    vkCmdBindIndexBuffer(cb, indices.buffer, 2, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(cb, 3, 1, 2, -21, 7);
+    vkCmdBindIndexBuffer(cb, indices.buffer, 36, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(cb, 3, 1, 1, -131103, 7);
+    vkCmdEndRenderPass(cb);
+    CHECK(run(cb));
+    CHECK(read_target(&t, &out));
+    EXPECT(pixel_is(&out, 15, 8, 255, 0, 0, 0), "uint16 base vertex and wire edge");
+    EXPECT(pixel_is(&out, 47, 32, 0, 255, 0, 0), "uint32 base vertex and wire edge");
+    EXPECT(pixel_is(&out, 12, 12, 0, 0, 0, 0) && pixel_is(&out, 44, 36, 0, 0, 0, 0), "wireframe interior");
+    vkDestroyDescriptorPool(device, pool, 0);
+    pipeline_free(&p);
+    target_free(&t);
+    buffer_free(&vertices); buffer_free(&indices); buffer_free(&ubo); buffer_free(&out);
+    return 0;
+}
+
 /** blending: half transparent red over blue; and 4x MSAA, resolved */
 static int test_blend_msaa(void)
 {
@@ -1063,13 +1242,12 @@ static int test_blend_msaa(void)
 }
 
 /** a 2x2 texture, nearest, through a separate sampler: its texels in the quadrants */
-static int test_texture(void)
+static int test_texture_format(VkFormat format, uint32_t width, const uint8_t *bytes, uint32_t len)
 {
     Target t = target(0, 1, (VkClearColorValue){ 0 });
-    Buffer texels = buffer(16, 1), out = buffer(SIZE * SIZE * 4, 1);
-    const uint8_t rgba[16] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 };
-    memcpy(texels.map, rgba, 16);
-    Image tex = image(VK_FORMAT_R8G8B8A8_UNORM, 2, 2, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    Buffer texels = buffer(len, 1), out = buffer(SIZE * SIZE * 4, 1);
+    memcpy(texels.map, bytes, len);
+    Image tex = image(format, width, width, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     VkImageView view = view_of(&tex, VK_IMAGE_ASPECT_COLOR_BIT);
     VkSamplerCreateInfo sampler_info = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -1123,7 +1301,7 @@ static int test_texture(void)
     vkUpdateDescriptorSets(device, 2, writes, 0, 0);
     VkCommandBuffer cb = begin();
     layout(cb, tex.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { 2, 2, 1 } };
+    VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { width, width, 1 } };
     vkCmdCopyBufferToImage(cb, texels.buffer, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     layout(cb, tex.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     begin_pass(cb, &t, 0, 0, 0);
@@ -1151,52 +1329,221 @@ static int test_texture(void)
     return 0;
 }
 
+static int test_texture(void)
+{
+    const uint8_t rgba[] = { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 };
+    return test_texture_format(VK_FORMAT_R8G8B8A8_UNORM, 2, rgba, sizeof rgba);
+}
+
+static int test_bc_textures(void)
+{
+    const uint16_t colors[] = { 0xf800, 0x07e0, 0x001f, 0xffff };
+    const VkFormat formats[] = { VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK };
+    const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    for(uint32_t i = 0; i < sizeof formats / sizeof formats[0]; i++)
+    {
+        VkImageFormatProperties properties;
+        CHECK(vkGetPhysicalDeviceImageFormatProperties(physical, formats[i], VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties));
+        uint8_t bytes[64] = { 0 };
+        const uint32_t stride = i ? 16 : 8;
+        for(uint32_t j = 0; j < 4; j++)
+        {
+            uint8_t *block = bytes + j * stride;
+            if(i == 1) memset(block, 0xff, 8);
+            if(i == 2) block[0] = 0xff;
+            uint8_t *rgb = block + stride - 8;
+            rgb[0] = colors[j] & 0xff;
+            rgb[1] = colors[j] >> 8;
+        }
+        if(test_texture_format(formats[i], 8, bytes, 4 * stride) || failure[0]) return 1;
+    }
+    return 0;
+}
+
+/** fill.comp writes twice the invocation ID plus a push constant. */
+static Pipeline fill_pipeline_shader(Buffer *b, VkDescriptorPool *dpool, VkDescriptorSet *set,
+                                     VkShaderModule cs, const VkSpecializationInfo *specialization)
+{
+    Pipeline p = { 0 };
+    VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 };
+    VkDescriptorSetLayoutCreateInfo set_info = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding };
+    vkCreateDescriptorSetLayout(device, &set_info, 0, &p.set_layout);
+    VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
+    VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p.set_layout,
+        .pushConstantRangeCount = 1, .pPushConstantRanges = &push };
+    vkCreatePipelineLayout(device, &layout_info, 0, &p.layout);
+    VkComputePipelineCreateInfo info = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = cs, .pName = "main", .pSpecializationInfo = specialization },
+        .layout = p.layout };
+    vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, 0, &p.pipeline);
+    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
+    VkDescriptorPoolCreateInfo pool_info = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size };
+    vkCreateDescriptorPool(device, &pool_info, 0, dpool);
+    VkDescriptorSetAllocateInfo alloc = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = *dpool,
+        .descriptorSetCount = 1, .pSetLayouts = &p.set_layout };
+    vkAllocateDescriptorSets(device, &alloc, set);
+    VkDescriptorBufferInfo buffer_info = { b->buffer, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = *set, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffer_info };
+    vkUpdateDescriptorSets(device, 1, &write, 0, 0);
+    return p;
+}
+
+static Pipeline fill_pipeline(Buffer *b, VkDescriptorPool *dpool, VkDescriptorSet *set)
+{
+    VkShaderModule cs = shader(SPV_fill_comp, sizeof SPV_fill_comp);
+    Pipeline p = fill_pipeline_shader(b, dpool, set, cs, 0);
+    vkDestroyShaderModule(device, cs, 0);
+    return p;
+}
+
 /** a compute shader into a storage buffer the guest maps */
 static int test_compute(void)
 {
     Buffer b = buffer(256 * 4, 1);
-    memset(b.map, 0, 256 * 4);
-    VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, 0 };
-    VkDescriptorSetLayoutCreateInfo set_info = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding };
-    VkDescriptorSetLayout set_layout;
-    vkCreateDescriptorSetLayout(device, &set_info, 0, &set_layout);
-    VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
-    VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout,
-        .pushConstantRangeCount = 1, .pPushConstantRanges = &push };
-    VkPipelineLayout pipeline_layout;
-    vkCreatePipelineLayout(device, &layout_info, 0, &pipeline_layout);
-    VkShaderModule cs = shader(SPV_fill_comp, sizeof SPV_fill_comp);
-    VkComputePipelineCreateInfo info = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs, .pName = "main" },
-        .layout = pipeline_layout };
-    VkPipeline pipeline;
-    vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, 0, &pipeline);
-    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
-    VkDescriptorPoolCreateInfo pool_info = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size };
+    memset(b.map, 0, b.size);
     VkDescriptorPool dpool;
-    vkCreateDescriptorPool(device, &pool_info, 0, &dpool);
-    VkDescriptorSetAllocateInfo alloc = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool, .descriptorSetCount = 1, .pSetLayouts = &set_layout };
     VkDescriptorSet set;
-    vkAllocateDescriptorSets(device, &alloc, &set);
-    VkDescriptorBufferInfo buffer_info = { b.buffer, 0, VK_WHOLE_SIZE };
-    VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffer_info };
-    vkUpdateDescriptorSets(device, 1, &write, 0, 0);
+    Pipeline p = fill_pipeline(&b, &dpool, &set);
     VkCommandBuffer cb = begin();
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 1, &set, 0, 0);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, 0);
     uint32_t base = 7;
-    vkCmdPushConstants(cb, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &base);
+    vkCmdPushConstants(cb, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &base);
     vkCmdDispatch(cb, 4, 1, 1);
     CHECK(run(cb));
     const uint32_t *values = (const uint32_t *)b.map;
     int bad = 0;
     for(uint32_t i = 0; i < 256; i++) bad += values[i] != i * 2 + 7;
     EXPECT(!bad, "the storage buffer's values");
-    vkDestroyPipeline(device, pipeline, 0);
     vkDestroyDescriptorPool(device, dpool, 0);
-    vkDestroyPipelineLayout(device, pipeline_layout, 0);
-    vkDestroyDescriptorSetLayout(device, set_layout, 0);
+    pipeline_free(&p);
+    buffer_free(&b);
+    return 0;
+}
+
+static int test_vulkan_device_atomic(void)
+{
+    enum { threads = 256, workgroups = 8 };
+    Buffer storage = buffer(4 * (threads + 1), 1), readback = buffer(storage.size, 1);
+    if(!storage.map || !readback.map) return 1;
+    memset(storage.map, 0xff, storage.size);
+    ((uint32_t *)storage.map)[0] = 0;
+    VkDescriptorPool dpool;
+    VkDescriptorSet set;
+    VkShaderModule cs = shader(SPV_vulkan_device_atomic_comp, sizeof SPV_vulkan_device_atomic_comp);
+    Pipeline p = fill_pipeline_shader(&storage, &dpool, &set, cs, 0);
+    if(!p.pipeline) return 1;
+    VkCommandBuffer cb = begin();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, 0);
+    vkCmdDispatch(cb, workgroups, 1, 1);
+    barrier(cb);
+    vkCmdDispatch(cb, workgroups, 1, 1);
+    barrier(cb);
+    const VkBufferCopy copy = { .size = storage.size };
+    vkCmdCopyBuffer(cb, storage.buffer, readback.buffer, 1, &copy);
+    CHECK(run(cb));
+    uint8_t seen[threads] = { 0 };
+    const uint32_t *words = (const uint32_t *)readback.map;
+    EXPECT(words[0] == threads * 2, "unexpected device-scope atomic sum");
+    for(unsigned i = 1; i <= threads; i++)
+    {
+        const uint32_t old = words[i] - threads;
+        EXPECT(old < threads && !seen[old], "device-scope atomic results must be a permutation of the prior values");
+        if(old < threads) seen[old] = 1;
+    }
+    if(!failure[0]) printf("VKTEST memory-model-device-atomic ok workgroups=%u dispatches=2 counter=%u uniqueReturns=%u\n",
+        workgroups, words[0], threads);
+    else printf("VKTEST memory-model-device-atomic %s\n", failure);
+    vkDestroyDescriptorPool(device, dpool, 0);
+    pipeline_free(&p);
+    vkDestroyShaderModule(device, cs, 0);
+    buffer_free(&readback);
+    buffer_free(&storage);
+    return !!failure[0];
+}
+
+static int test_strong_cas(void)
+{
+    enum { threads = 64, groups = 4, words = 1 + threads * 5 };
+    Buffer storage = buffer(words * 4, 1), readback = buffer(words * 4, 1);
+    if(!storage.map || !readback.map) return 1;
+    uint32_t *initial = (uint32_t *)storage.map;
+    memset(initial, 0xff, storage.size);
+    initial[0] = 0;
+    for(unsigned i = 0; i < threads; i++)
+    {
+        initial[1 + i] = 32512 + i;
+        initial[1 + threads + i] = (uint32_t)(-4608 - (int32_t)i);
+    }
+    VkDescriptorPool dpool;
+    VkDescriptorSet set;
+    const VkShaderModule cs = shader(SPV_vulkan_strong_cas_comp, sizeof SPV_vulkan_strong_cas_comp);
+    Pipeline p = fill_pipeline_shader(&storage, &dpool, &set, cs, 0);
+    if(!p.pipeline) return 1;
+    VkCommandBuffer cb = begin();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, 0);
+    vkCmdDispatch(cb, groups, 1, 1);
+    barrier(cb);
+    const VkBufferCopy copy = { .size = storage.size };
+    vkCmdCopyBuffer(cb, storage.buffer, readback.buffer, 1, &copy);
+    CHECK(run(cb));
+
+    const uint32_t *received = (const uint32_t *)readback.map;
+    const uint32_t winner = received[0];
+    EXPECT(winner >= 1 && winner <= threads, "contended compare-exchange must store a winning ticket");
+    for(unsigned i = 0; i < threads; i++)
+    {
+        const uint32_t odd = i & 1;
+        const uint32_t initial_u = 32512 + i;
+        const uint32_t initial_i = (uint32_t)(-4608 - (int32_t)i);
+        const uint32_t *record = received + 1 + 2 * threads + i * 3;
+        EXPECT(received[1 + i] == (odd ? initial_u : 36864 + i) && record[0] == initial_u,
+            "unsigned compare-exchange must update only the matching cells and return each old value");
+        EXPECT(received[1 + threads + i] == (odd ? (uint32_t)(-12544 - (int32_t)i) : initial_i) && record[1] == initial_i,
+            "signed compare-exchange must update only the matching cells and return each old value");
+        EXPECT(record[2] == (winner == i + 1 ? 0 : winner), "only the winning invocation can observe the initial ticket");
+    }
+    if(!failure[0]) printf("STRONG-CAS VERIFIED workgroups=4 matches=64 mismatches=64 contest=64 winner=%u checkedWords=321\n", winner);
+    vkDestroyDescriptorPool(device, dpool, 0);
+    pipeline_free(&p);
+    vkDestroyShaderModule(device, cs, 0);
+    buffer_free(&readback);
+    buffer_free(&storage);
+    return !!failure[0];
+}
+
+static int test_local_size_id(void)
+{
+    VkShaderModule cs = shader(SPV_fill_local_size_id_comp, sizeof SPV_fill_local_size_id_comp);
+    Buffer b = buffer(24 * 4, 1);
+    const uint32_t override = 7, base = 7;
+    const VkSpecializationMapEntry entry = { .constantID = 0, .offset = 0, .size = sizeof override };
+    const VkSpecializationInfo specialization = { .mapEntryCount = 1, .pMapEntries = &entry,
+        .dataSize = sizeof override, .pData = &override };
+    for(uint32_t specialized = 0; specialized < 2; specialized++)
+    {
+        memset(b.map, 0, b.size);
+        VkDescriptorPool dpool;
+        VkDescriptorSet set;
+        Pipeline p = fill_pipeline_shader(&b, &dpool, &set, cs, specialized ? &specialization : 0);
+        if(!p.pipeline) { EXPECT(0, "LocalSizeId pipeline creation"); return 1; }
+        VkCommandBuffer cb = begin();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, 1, &set, 0, 0);
+        vkCmdPushConstants(cb, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof base, &base);
+        vkCmdDispatch(cb, 2, 1, 1);
+        CHECK(run(cb));
+        const uint32_t *values = (const uint32_t *)b.map;
+        const uint32_t threads = specialized ? 16 : 8;
+        for(uint32_t i = 0; i < 24; i++)
+            EXPECT(values[i] == (i < threads ? i * 2 + base : 0), "LocalSizeId invocation count");
+        vkDestroyDescriptorPool(device, dpool, 0);
+        pipeline_free(&p);
+    }
     vkDestroyShaderModule(device, cs, 0);
     buffer_free(&b);
     return 0;
@@ -1638,7 +1985,178 @@ static int test_dynamic_rendering(void)
     return 0;
 }
 
-static const struct { const char *name; int (*run)(void); } TESTS[] = {
+static int test_capabilities(void)
+{
+    VkPhysicalDeviceVulkan13Features core13 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceVulkan12Features core12 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &core13 };
+    VkPhysicalDeviceFeatures2 features = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &core12 };
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR };
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR rendering = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, .pNext = &timeline };
+    VkPhysicalDeviceHostQueryResetFeaturesEXT reset = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT, .pNext = &rendering };
+    features.pNext = &reset;
+    vkGetPhysicalDeviceFeatures2(physical, &features);
+    EXPECT(core12.timelineSemaphore && core12.timelineSemaphore == timeline.timelineSemaphore, "timeline core and extension query");
+    EXPECT(core13.dynamicRendering && core13.dynamicRendering == rendering.dynamicRendering, "rendering core and extension query");
+    EXPECT(core12.hostQueryReset && core12.hostQueryReset == reset.hostQueryReset, "host reset core and extension query");
+    if(requested_api >= VK_API_VERSION_1_2)
+    {
+        VkPhysicalDeviceVulkan11Features core11 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+        features.pNext = &core11;
+        vkGetPhysicalDeviceFeatures2(physical, &features);
+        EXPECT(core11.multiview && features.features.robustBufferAccess, "required inherited features");
+        EXPECT(core12.subgroupBroadcastDynamicId && core12.imagelessFramebuffer && core12.uniformBufferStandardLayout &&
+            core12.shaderSubgroupExtendedTypes && core12.separateDepthStencilLayouts, "required Vulkan 1.2 features");
+    }
+    if(requested_api >= VK_API_VERSION_1_3)
+    {
+        // Create a separate device with the required promoted structures
+        // and no extension names, so extension-only support cannot pass.
+        VkPhysicalDeviceVulkan13Features required13 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+            .shaderTerminateInvocation = VK_TRUE, .shaderDemoteToHelperInvocation = VK_TRUE,
+            .privateData = VK_TRUE, .pipelineCreationCacheControl = VK_TRUE, .synchronization2 = VK_TRUE,
+            .shaderZeroInitializeWorkgroupMemory = VK_TRUE, .robustImageAccess = VK_TRUE,
+            .subgroupSizeControl = VK_TRUE, .computeFullSubgroups = VK_TRUE, .dynamicRendering = VK_TRUE,
+            .shaderIntegerDotProduct = VK_TRUE, .maintenance4 = VK_TRUE, .inlineUniformBlock = VK_TRUE,
+        };
+        VkPhysicalDeviceVulkan12Features required12 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &required13,
+            .vulkanMemoryModel = VK_TRUE, .vulkanMemoryModelDeviceScope = VK_TRUE, .bufferDeviceAddress = VK_TRUE,
+            .subgroupBroadcastDynamicId = VK_TRUE, .imagelessFramebuffer = VK_TRUE, .uniformBufferStandardLayout = VK_TRUE,
+            .shaderSubgroupExtendedTypes = VK_TRUE, .separateDepthStencilLayouts = VK_TRUE, .hostQueryReset = VK_TRUE,
+            .timelineSemaphore = VK_TRUE,
+        };
+        VkPhysicalDeviceVulkan11Features required11 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &required12, .multiview = VK_TRUE,
+        };
+        EXPECT(core13.shaderTerminateInvocation && core13.shaderDemoteToHelperInvocation &&
+            core13.privateData && core13.pipelineCreationCacheControl && core13.synchronization2 &&
+            core13.shaderZeroInitializeWorkgroupMemory && core13.robustImageAccess && core13.subgroupSizeControl &&
+            core13.computeFullSubgroups && core13.dynamicRendering && core13.shaderIntegerDotProduct &&
+            core13.maintenance4 && core13.inlineUniformBlock && core12.vulkanMemoryModel &&
+            core12.vulkanMemoryModelDeviceScope && core12.bufferDeviceAddress, "required Vulkan 1.3 features");
+        const float priority = 1;
+        const VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority };
+        const VkPhysicalDeviceFeatures required = { .robustBufferAccess = VK_TRUE };
+        const VkDeviceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &required11,
+            .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .pEnabledFeatures = &required };
+        VkDevice enabled = VK_NULL_HANDLE;
+        CHECK(vkCreateDevice(physical, &info, 0, &enabled));
+        vkDestroyDevice(enabled, 0);
+    }
+
+    VkPhysicalDeviceVulkan12Properties core_props = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &core_props };
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    VkPhysicalDeviceTimelineSemaphorePropertiesKHR timeline_props = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_PROPERTIES_KHR };
+    properties.pNext = &timeline_props;
+    vkGetPhysicalDeviceProperties2(physical, &properties);
+    EXPECT(core_props.maxTimelineSemaphoreValueDifference &&
+        core_props.maxTimelineSemaphoreValueDifference == timeline_props.maxTimelineSemaphoreValueDifference, "timeline core and extension property");
+
+    VkFormatProperties3KHR format3 = { .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3_KHR };
+    VkFormatProperties2 format2 = { .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &format3 };
+    vkGetPhysicalDeviceFormatProperties2(physical, VK_FORMAT_R8G8B8A8_UNORM, &format2);
+    const VkFormatFeatureFlags legacy = format2.formatProperties.optimalTilingFeatures;
+    EXPECT(legacy && (format3.optimalTilingFeatures & legacy) == legacy, "format feature flags2 alias");
+    vkGetPhysicalDeviceFormatProperties2(physical, VK_FORMAT_D16_UNORM, &format2);
+    EXPECT(!(format2.formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ||
+        (format3.optimalTilingFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT_KHR), "sampled depth comparison feature flag");
+
+    uint32_t count = 0;
+    CHECK(vkEnumerateDeviceExtensionProperties(physical, 0, &count, 0));
+    EXPECT(count > 1, "extension count");
+    VkExtensionProperties one;
+    count = 1;
+    EXPECT(vkEnumerateDeviceExtensionProperties(physical, 0, &count, &one) == VK_INCOMPLETE && count == 1, "extension enumeration truncated");
+
+    const float priority = 1;
+    VkDeviceQueueCreateInfo qinfo = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = 0,
+        .queueCount = 1, .pQueuePriorities = &priority };
+    const char *extension = "VK_V86_unavailable";
+    VkDeviceCreateInfo info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &qinfo, .enabledExtensionCount = 1, .ppEnabledExtensionNames = &extension };
+    VkDevice temporary;
+    VkResult result = vkCreateDevice(physical, &info, 0, &temporary);
+    EXPECT(result == VK_ERROR_EXTENSION_NOT_PRESENT, "unsupported device extension result");
+    if(result == VK_SUCCESS) vkDestroyDevice(temporary, 0);
+
+    VkPhysicalDeviceFeatures2 unsupported = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    EXPECT(!features.features.inheritedQueries, "unsupported inherited-queries fixture");
+    unsupported.features.inheritedQueries = VK_TRUE;
+    info.pNext = &unsupported;
+    info.enabledExtensionCount = 0;
+    info.ppEnabledExtensionNames = 0;
+    result = vkCreateDevice(physical, &info, 0, &temporary);
+    EXPECT(result == VK_ERROR_FEATURE_NOT_PRESENT, "unsupported feature result");
+    if(result == VK_SUCCESS) vkDestroyDevice(temporary, 0);
+    return 0;
+}
+
+static int test_host_query_reset(void)
+{
+    const int core = requested_api >= VK_API_VERSION_1_2;
+    const float priority = 1;
+    const char *extension = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
+    VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &priority };
+    VkPhysicalDeviceHostQueryResetFeaturesEXT reset_info = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT,
+        .hostQueryReset = VK_TRUE };
+    VkPhysicalDeviceVulkan12Features core_info = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .hostQueryReset = VK_TRUE };
+    VkDeviceCreateInfo device_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = core ? (void *)&core_info : &reset_info,
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .enabledExtensionCount = !core, .ppEnabledExtensionNames = core ? 0 : &extension };
+    VkDevice query_device;
+    CHECK(vkCreateDevice(physical, &device_info, 0, &query_device));
+    PFN_vkResetQueryPool reset = (PFN_vkResetQueryPool)vkGetDeviceProcAddr(query_device, core ? "vkResetQueryPool" : "vkResetQueryPoolEXT");
+    if(!reset) { vkDestroyDevice(query_device, 0); EXPECT(0, "vkResetQueryPool entry point"); return 0; }
+    VkQueue query_queue;
+    vkGetDeviceQueue(query_device, 0, 0, &query_queue);
+    VkCommandPoolCreateInfo pool_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    VkCommandPool command_pool;
+    CHECK(vkCreateCommandPool(query_device, &pool_info, 0, &command_pool));
+    VkCommandBufferAllocateInfo cb_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = command_pool, .commandBufferCount = 1 };
+    VkCommandBuffer command;
+    CHECK(vkAllocateCommandBuffers(query_device, &cb_info, &command));
+    VkQueryPoolCreateInfo query_info = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 };
+    VkQueryPool queries;
+    CHECK(vkCreateQueryPool(query_device, &query_info, 0, &queries));
+    reset(query_device, queries, 0, 2);
+    VkCommandBufferBeginInfo begin_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    CHECK(vkBeginCommandBuffer(command, &begin_info));
+    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 0);
+    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 1);
+    CHECK(vkEndCommandBuffer(command));
+    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &command };
+    CHECK(vkQueueSubmit(query_queue, 1, &submit, VK_NULL_HANDLE));
+    CHECK(vkQueueWaitIdle(query_queue));
+    const VkQueryResultFlags flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+    uint64_t stamps[2][2] = { 0 };
+    CHECK(vkGetQueryPoolResults(query_device, queries, 0, 2, sizeof stamps, stamps, sizeof stamps[0], flags));
+    EXPECT(stamps[0][1] && stamps[1][1], "both timestamps available after submission");
+    const uint64_t second_stamp = stamps[1][0];
+    const uint64_t sentinel = 0xD15EA5E5;
+    stamps[0][0] = sentinel;
+    reset(query_device, queries, 0, 1);
+    EXPECT(vkGetQueryPoolResults(query_device, queries, 0, 2, sizeof stamps, stamps, sizeof stamps[0], flags) == VK_NOT_READY,
+        "host-reset timestamp unavailable");
+    EXPECT(stamps[0][0] == sentinel && stamps[0][1] == 0, "host reset updates availability without overwriting result");
+    EXPECT(stamps[1][0] == second_stamp && stamps[1][1] != 0, "host reset preserves the other query");
+    vkDestroyQueryPool(query_device, queries, 0);
+    vkDestroyCommandPool(query_device, command_pool, 0);
+    vkDestroyDevice(query_device, 0);
+    return 0;
+}
+
+#include "vktest_sync2.h"
+#include "vktest_separate_layouts.h"
+#include "vktest_private_data.h"
+#include "vktest_sample_rate.h"
+#include "vktest_fragment_atomics.h"
+
+static const struct { const char *name; int (*run)(void); int opt_in; } TESTS[] = {
+    { "capabilities", test_capabilities },
+    { "host-query-reset", test_host_query_reset },
     { "buffer-copy", test_buffer_copy },
     { "fill-update", test_fill_update },
     { "image-roundtrip", test_image_roundtrip },
@@ -1655,9 +2173,14 @@ static const struct { const char *name; int (*run)(void); } TESTS[] = {
     { "remap", test_remap },
     { "draw", test_draw },
     { "depth", test_depth },
+    { "non-solid-index", test_non_solid_index, 1 },
     { "blend-msaa", test_blend_msaa },
+    { "sample-rate-shading", test_sample_rate_shading, 1 },
     { "texture", test_texture },
+    { "bc-textures", test_bc_textures, 1 },
     { "compute", test_compute },
+    { "strong-cas", test_strong_cas, 1 },
+    { "local-size-id", test_local_size_id, 1 },
     { "clear-attachments", test_clear_attachments },
     { "vkcube-shaders", test_vkcube_shaders },
     { "queries", test_queries },
@@ -1666,6 +2189,9 @@ static const struct { const char *name; int (*run)(void); } TESTS[] = {
     { "mipmaps", test_mipmaps },
     { "storage-image", test_storage_image },
     { "dynamic-rendering", test_dynamic_rendering },
+    { "sync2", test_sync2, 1 },
+    { "separate-depth-stencil", test_separate_layouts, 1 },
+    { "private-data", test_private_data, 1 },
 };
 
 #include "vktest_address.h"
@@ -1677,12 +2203,56 @@ int main(int argc, char **argv, char **envp)
 {
     if(argc == 2 && !strcmp(argv[1], "--descriptor-pressure")) return descriptor_pressure();
     if(argc == 2 && !strcmp(argv[1], "--address-snapshot")) { address_probe = 1; setvbuf(stdout, 0, 2, 0); return address_snapshot(); }
+    if(argc == 2 && !strcmp(argv[1], "--address-copy")) { address_probe = 1; return address_copy(0); }
+    if(argc == 2 && !strcmp(argv[1], "--address-copy-struct")) { address_probe = 1; return address_copy(1); }
+    if(argc == 2 && !strcmp(argv[1], "--address-ssbo-alias")) { address_probe = 1; return address_ssbo_alias(); }
+    if(argc == 2 && !strcmp(argv[1], "--address-copy-vulkan"))
+    {
+        address_probe = memory_model_probe = 1;
+        return address_copy(0);
+    }
+    if(argc == 2 && !strcmp(argv[1], "--memory-model-draw"))
+    {
+        memory_model_probe = 1;
+        if(setup()) return 1;
+        const int error = test_draw();
+        if(!error && !failure[0]) printf("VKTEST memory-model-draw ok checkedPixels=4\n");
+        else if(failure[0]) printf("VKTEST memory-model-draw %s\n", failure);
+        vkDestroyCommandPool(device, pool, 0);
+        vkDestroyDevice(device, 0);
+        vkDestroyInstance(instance, 0);
+        return error || failure[0];
+    }
+    if(argc == 2 && !strcmp(argv[1], "--memory-model-device-atomic"))
+    {
+        memory_model_probe = device_scope_probe = 1;
+        if(setup()) return 1;
+        const int error = test_vulkan_device_atomic();
+        vkDestroyCommandPool(device, pool, 0);
+        vkDestroyDevice(device, 0);
+        vkDestroyInstance(instance, 0);
+        return error;
+    }
+    if(argc == 2 && (!strcmp(argv[1], "--memory-model-fragment-queue-atomics") || !strcmp(argv[1], "--memory-model-fragment-device-atomics")))
+    {
+        memory_model_probe = fragment_atomic_probe = 1;
+        device_scope_probe = !strcmp(argv[1], "--memory-model-fragment-device-atomics");
+        if(setup()) return 1;
+        const int error = test_fragment_atomics();
+        vkDestroyCommandPool(device, pool, 0);
+        vkDestroyDevice(device, 0);
+        vkDestroyInstance(instance, 0);
+        return error;
+    }
     if(argc == 2 && !strcmp(argv[1], "--host-image-copy")) { host_copy_probe = 1; return host_image_copy(); }
     if(argc == 2 && !strcmp(argv[1], "--transfer-queue")) { transfer_queue_probe = 1; return test_transfer_queue(); }
     // ("list": the tests' names, one a line, without a device)
-    if(argc == 2 && !strcmp(argv[1], "list"))
+    if(argc >= 2 && !strcmp(argv[1], "list"))
     {
-        for(unsigned i = 0; i < sizeof TESTS / sizeof TESTS[0]; i++) printf("%s\n", TESTS[i].name);
+        const int all = argc == 3 && !strcmp(argv[2], "all");
+        if(argc != 2 && !all) return 2;
+        for(unsigned i = 0; i < sizeof TESTS / sizeof TESTS[0]; i++)
+            if(all || !TESTS[i].opt_in) printf("%s\n", TESTS[i].name);
         return 0;
     }
     int first_case = 1, inject_fail = 0, inject_early_exit = 0;
@@ -1717,12 +2287,18 @@ int main(int argc, char **argv, char **envp)
             return 2;
         }
         selected[i] = 1;
+        if(TESTS[i].run == test_sync2) sync2_probe = 1;
+        if(TESTS[i].run == test_separate_layouts) separate_layouts_probe = 1;
+        if(TESTS[i].run == test_local_size_id) maintenance4_probe = 1;
+        if(TESTS[i].run == test_sample_rate_shading) sample_rate_probe = 1;
+        if(TESTS[i].run == test_non_solid_index) non_solid_index_probe = 1;
+        if(TESTS[i].run == test_strong_cas) memory_model_probe = device_scope_probe = 1;
     }
     printf("VKTEST requested Vulkan 1.%u\n", VK_API_VERSION_MINOR(requested_api));
     if(setup()) return 1;
     for(unsigned i = 0; i < sizeof TESTS / sizeof TESTS[0]; i++)
     {
-        if(first_case < argc && !selected[i]) continue;
+        if((first_case < argc || TESTS[i].opt_in) && !selected[i]) continue;
         failure[0] = 0;
         printf("VKTEST start %s\n", TESTS[i].name);
         fflush(0);

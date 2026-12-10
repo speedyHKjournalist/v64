@@ -1,0 +1,37 @@
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpCapability VulkanMemoryModelDeviceScope
+OpExtension "SPV_KHR_vulkan_memory_model"
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %main "main" %gid
+OpExecutionMode %main LocalSize 32 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+OpDecorate %values ArrayStride 4
+OpDecorate %buffer Block
+OpMemberDecorate %buffer 0 Offset 0
+OpMemberDecorate %buffer 1 Offset 4
+%void = OpTypeVoid
+%entry = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%ids = OpTypeVector %uint 3
+%input = OpTypePointer Input %ids
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%values = OpTypeRuntimeArray %uint
+%buffer = OpTypeStruct %uint %values
+%buffer_ptr = OpTypePointer StorageBuffer %buffer
+%word_ptr = OpTypePointer StorageBuffer %uint
+%gid = OpVariable %input Input
+%data = OpVariable %buffer_ptr StorageBuffer
+%main = OpFunction %void None %entry
+%start = OpLabel
+%invocation = OpLoad %ids %gid
+%x = OpCompositeExtract %uint %invocation 0
+%counter = OpAccessChain %word_ptr %data %zero
+%before = OpAtomicIAdd %uint %counter %one %zero %one
+%output = OpAccessChain %word_ptr %data %one %x
+OpStore %output %before
+OpReturn
+OpFunctionEnd

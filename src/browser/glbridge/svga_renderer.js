@@ -135,7 +135,10 @@
             // (GX's surfaces: the images Venus imports from virtio-gpu resources)
             const peer = { surface: sid => gx && gx.surfaces ? gx.surfaces.get(sid) || null : null };
             vx = new VX.VXExecutor({ device: executor.device, formats: global.V86VenusFormats, peer,
-                experimentalSerialCompute: options.experimentalSerialCompute });
+                experimentalSerialCompute: options.experimentalSerialCompute,
+                experimentalHelperQuery: options.experimentalHelperQuery,
+                experimentalFragmentClipDistance: options.experimentalFragmentClipDistance,
+                experimentalPreciseOcclusion: options.experimentalPreciseOcclusion });
             return vx;
         };
 
@@ -282,6 +285,12 @@
             get gx() { return gx; },
             get vx() { return vx; },
             get gles() { return gles; },
+            // Explicit preflight for experimental Vulkan profiles. The
+            // ordinary hello keeps renderer creation lazy.
+            async vulkanDevice() {
+                if (!lost && !executor.device) await executor.initialize();
+                return lost ? null : executor.device;
+            },
             // the batches sent so far have run
             idle: () => queue.then(() => executor.checkpointIdle()),
             destroy() {

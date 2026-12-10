@@ -18,7 +18,7 @@ const files = [
     "gl-webgpu/gl_arb_program.js", "gl-webgpu/gl_shadow_arb.js", "gl-webgpu/gl_snapshot_codec.js", "gl-webgpu/gl_gpu_snapshot.js", "gl-webgpu/gl_renderer_snapshot.js", "gl-webgpu/gl_executor.js",
     "d3d9-webgpu/d9wg_snapshot.js", "graphics_journal.js", "graphics_checkpoint_format.js", "v86_network_bridge.js", "webgpu_compositor.js", "v86gl_device.js", "graphics_proxy.js",
     "shader_ir/dxbc_frontend.js", "shader_ir/wgsl_emitter.js", "gx/tessellator_wgsl.js", "gx/gx_executor.js",
-    "vx/vx_executor.js", "svga_renderer.js",
+    "vx/precise_occlusion.js", "vx/points.js", "vx/polygon.js", "vx/vx_executor.js", "svga_renderer.js",
 ];
 const contents = await Promise.all(files.map(file => read_file(new URL(file, source), "utf8")));
 // GX's format table, from the device's (tools/svga_gx_formats.mjs)

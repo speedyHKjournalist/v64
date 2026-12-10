@@ -1,0 +1,7 @@
+dEQP-VK.rasterization.primitive_size.points.point_size_128
+dEQP-VK.draw.renderpass.point_size_clamp.point_size_clamp_max
+dEQP-VK.glsl.builtin_var.simple.pointcoord
+dEQP-VK.glsl.builtin_var.simple.pointcoord_uniform_frag
+dEQP-VK.glsl.builtin_var.simple.pointcoord_uniform_vert
+dEQP-VK.clipping.clip_volume.clipped.large_points
+dEQP-VK.fragment_operations.scissor.points.partially_inside

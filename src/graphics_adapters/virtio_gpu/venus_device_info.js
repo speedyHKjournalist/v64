@@ -2,6 +2,8 @@
 // guaranteed limits and formats. Each capability is one the WebGPU
 // executor backs; docs/gpu-deviations.md lists where Vulkan asks for more.
 
+import { DEVICE_FEATURE_FIELDS } from "./venus_protocol.js";
+
 // VkResult
 export const VK_SUCCESS = 0;
 export const VK_NOT_READY = 1;
@@ -54,6 +56,11 @@ export function out_array(a, count_name, array_name, items, fill)
 }
 
 export const VK_API_VERSION = (1 << 22 | 1 << 12 | 0) >>> 0;
+export function api_version(profile)
+{
+    if(profile?.experimental_core13) return (1 << 22 | 3 << 12) >>> 0;
+    return profile?.experimental_core12 ? (1 << 22 | 2 << 12) >>> 0 : VK_API_VERSION;
+}
 export const VK_DRIVER_VERSION = 1;
 export const VENDOR_ID = 0x10005;        // VK_VENDOR_ID_MESA
 export const DEVICE_ID = 0x5686;
@@ -62,24 +69,57 @@ const PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU = 3;
 
 // sTypes of the chain structs filled here
 export const STYPE = {
+    SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES: 1000276000,
+    SHADER_TERMINATE_INVOCATION_FEATURES: 1000215000,
+    SUBGROUP_SIZE_CONTROL_PROPERTIES: 1000225000,
+    REQUIRED_SUBGROUP_SIZE: 1000225001,
+    SUBGROUP_SIZE_CONTROL_FEATURES: 1000225002,
+    SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES: 1000175000,
+    SCALAR_BLOCK_LAYOUT_FEATURES: 1000221000,
+    ROBUSTNESS_2_FEATURES: 1000286000,
+    ROBUSTNESS_2_PROPERTIES: 1000286001,
+    IMAGE_ROBUSTNESS_FEATURES: 1000335000,
+    INTEGER_DOT_PRODUCT_FEATURES: 1000280000,
+    PIPELINE_CREATION_CACHE_CONTROL_FEATURES: 1000297000,
+    ZERO_INITIALIZE_WORKGROUP_FEATURES: 1000325000,
     PHYSICAL_DEVICE_FEATURES_2: 1000059000,
     PHYSICAL_DEVICE_PROPERTIES_2: 1000059001,
     VULKAN_1_1_FEATURES: 49,
     VULKAN_1_1_PROPERTIES: 50,
     VULKAN_1_2_FEATURES: 51,
-    VULKAN_MEMORY_MODEL_FEATURES: 1000211000,
     VULKAN_1_2_PROPERTIES: 52,
+    VULKAN_1_3_FEATURES: 53,
+    VULKAN_1_3_PROPERTIES: 54,
     VULKAN_1_4_FEATURES: 55,
     VULKAN_1_4_PROPERTIES: 56,
     ID_PROPERTIES: 1000071004,
     SUBGROUP_PROPERTIES: 1000094000,
     POINT_CLIPPING_PROPERTIES: 1000117000,
+    MULTIVIEW_FEATURES: 1000053001,
     MULTIVIEW_PROPERTIES: 1000053002,
     PROTECTED_MEMORY_PROPERTIES: 1000145002,
     MAINTENANCE_3_PROPERTIES: 1000168000,
     DRIVER_PROPERTIES: 1000196000,
     TIMELINE_SEMAPHORE_FEATURES: 1000207000,
     TIMELINE_SEMAPHORE_PROPERTIES: 1000207001,
+    IMAGELESS_FRAMEBUFFER_FEATURES: 1000108000,
+    FLOAT_CONTROLS_PROPERTIES: 1000197000,
+    VULKAN_MEMORY_MODEL_FEATURES: 1000211000,
+    SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES: 1000241000,
+    UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES: 1000253000,
+    BUFFER_DEVICE_ADDRESS_FEATURES: 1000257000,
+    HOST_QUERY_RESET_FEATURES: 1000261000,
+    EXTENDED_DYNAMIC_STATE_FEATURES: 1000267000,
+    EXTENDED_DYNAMIC_STATE_2_FEATURES: 1000377000,
+    HOST_IMAGE_COPY_FEATURES: 1000270000,
+    PRIVATE_DATA_FEATURES: 1000295000,
+    INLINE_UNIFORM_BLOCK_FEATURES: 1000138000,
+    INLINE_UNIFORM_BLOCK_PROPERTIES: 1000138001,
+    WRITE_DESCRIPTOR_SET_INLINE_UNIFORM_BLOCK: 1000138002,
+    TEXEL_BUFFER_ALIGNMENT_PROPERTIES: 1000281001,
+    SYNCHRONIZATION_2_FEATURES: 1000314007,
+    MAINTENANCE_4_FEATURES: 1000413000,
+    MAINTENANCE_4_PROPERTIES: 1000413001,
     QUEUE_FAMILY_PROPERTIES_2: 1000059005,
     MEMORY_PROPERTIES_2: 1000059006,
     FORMAT_PROPERTIES_2: 1000059002,
@@ -103,6 +143,18 @@ export const STYPE = {
 };
 /** VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT: two values a query, primitives written and needed */
 export const QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM = 1000028004;
+export const DESCRIPTOR_INLINE_UNIFORM_BLOCK = 1000138000;
+export const MAX_INLINE_UNIFORM_BLOCK_SIZE = 256;
+export const MAX_PER_SET_DESCRIPTORS = 1024;
+export const EXPERIMENTAL_MAX_VIEWPORTS = 16;
+
+const INLINE_UNIFORM_BLOCK_PROPERTIES = {
+    maxInlineUniformBlockSize: MAX_INLINE_UNIFORM_BLOCK_SIZE,
+    maxPerStageDescriptorInlineUniformBlocks: 4,
+    maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks: 4,
+    maxDescriptorSetInlineUniformBlocks: 4,
+    maxDescriptorSetUpdateAfterBindInlineUniformBlocks: 4,
+};
 
 const KB = 1024, MB = 1024 * 1024;
 
@@ -223,17 +275,28 @@ const LIMITS = {
 };
 
 /** @return {!Object} VkPhysicalDeviceProperties */
-export function properties(expanded_descriptors = false)
+export function properties(expanded_descriptors = false, experimental_geometry = false, version = VK_API_VERSION,
+    experimental_cull_distances = false, experimental_clip_distances = false, experimental_multi_viewport = false, experimental_large_points = false)
 {
+    let limits = expanded_descriptors ? { ...LIMITS, maxBoundDescriptorSets: 7, maxPerStageDescriptorUniformBuffers: 15, maxPushConstantsSize: 256 } : LIMITS;
+    if(experimental_geometry)
+    {
+        limits = { ...limits, maxGeometryShaderInvocations: 32, maxGeometryInputComponents: 64,
+            maxGeometryOutputComponents: 64, maxGeometryOutputVertices: 256, maxGeometryTotalOutputComponents: 1024 };
+    }
+    if(experimental_cull_distances) limits = { ...limits, maxCullDistances: 8, maxCombinedClipAndCullDistances: 8 };
+    if(experimental_clip_distances) limits = { ...limits, maxClipDistances: 8, maxCombinedClipAndCullDistances: 8 };
+    if(experimental_multi_viewport) limits = { ...limits, maxViewports: EXPERIMENTAL_MAX_VIEWPORTS };
+    if(experimental_large_points) limits = { ...limits, pointSizeRange: [1, 64], pointSizeGranularity: 1 / 16 };
     return {
-        apiVersion: VK_API_VERSION,
+        apiVersion: version,
         driverVersion: VK_DRIVER_VERSION,
         vendorID: VENDOR_ID,
         deviceID: DEVICE_ID,
         deviceType: PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU,
         deviceName: DEVICE_NAME,
         pipelineCacheUUID: PIPELINE_CACHE_UUID,
-        limits: expanded_descriptors ? { ...LIMITS, maxBoundDescriptorSets: 7, maxPerStageDescriptorUniformBuffers: 15, maxPushConstantsSize: 256 } : LIMITS,
+        limits,
         sparseProperties: {},
     };
 }
@@ -265,25 +328,44 @@ const VULKAN_1_1_PROPERTIES = {
     pointClippingBehavior: 0,
     maxMultiviewViewCount: 6, maxMultiviewInstanceIndex: (1 << 27) - 1,
     protectedNoFault: 0,
-    maxPerSetDescriptors: 1024, maxMemoryAllocationSize: 1024 * MB,
+    maxPerSetDescriptors: MAX_PER_SET_DESCRIPTORS, maxMemoryAllocationSize: 1024 * MB,
 };
+
+const DEPTH_STENCIL_RESOLVE = {
+    supportedDepthResolveModes: 1, supportedStencilResolveModes: 1, // SAMPLE_ZERO
+    independentResolveNone: 0, independentResolve: 0,
+};
+const DRIVER = {
+    driverID: 0, driverName: DEVICE_NAME, driverInfo: "WebGPU through the v86 renderer",
+    conformanceVersion: { major: 0, minor: 0, subminor: 0, patch: 0 },
+};
+const TIMELINE_SEMAPHORE = { maxTimelineSemaphoreValueDifference: 0xFFFFFFFF };
+const FLOAT_CONTROLS = { denormBehaviorIndependence: 2, roundingModeIndependence: 2 }; // INDEPENDENCE_NONE
+const TEXEL_BUFFER_ALIGNMENT = {
+    storageTexelBufferOffsetAlignmentBytes: LIMITS.minTexelBufferOffsetAlignment, storageTexelBufferOffsetSingleTexelAlignment: 0,
+    uniformTexelBufferOffsetAlignmentBytes: LIMITS.minTexelBufferOffsetAlignment, uniformTexelBufferOffsetSingleTexelAlignment: 0,
+};
+const MAINTENANCE_4 = { maxBufferSize: VULKAN_1_1_PROPERTIES.maxMemoryAllocationSize };
 
 /** Properties of chain structs, by sType */
 const CHAIN_PROPERTIES = {
-    // (VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, as required: WebGPU resolves no depth, see the deviations)
-    [STYPE.DEPTH_STENCIL_RESOLVE_PROPERTIES]: { supportedDepthResolveModes: 1, supportedStencilResolveModes: 1, independentResolveNone: 0, independentResolve: 0 },
     [STYPE.VULKAN_1_1_PROPERTIES]: VULKAN_1_1_PROPERTIES,
+    [STYPE.VULKAN_1_2_PROPERTIES]: { ...DRIVER, ...FLOAT_CONTROLS, ...DEPTH_STENCIL_RESOLVE, ...TIMELINE_SEMAPHORE,
+        framebufferIntegerColorSampleCounts: 1 },
+    [STYPE.VULKAN_1_3_PROPERTIES]: { ...TEXEL_BUFFER_ALIGNMENT, ...MAINTENANCE_4 },
     [STYPE.ID_PROPERTIES]: { deviceUUID: DEVICE_UUID, driverUUID: DRIVER_UUID, deviceLUID: [0, 0, 0, 0, 0, 0, 0, 0], deviceNodeMask: 0, deviceLUIDValid: 0 },
     [STYPE.SUBGROUP_PROPERTIES]: { subgroupSize: SUBGROUP.subgroupSize, supportedStages: SUBGROUP.subgroupSupportedStages,
         supportedOperations: SUBGROUP.subgroupSupportedOperations, quadOperationsInAllStages: 0 },
     [STYPE.POINT_CLIPPING_PROPERTIES]: { pointClippingBehavior: 0 },
     [STYPE.MULTIVIEW_PROPERTIES]: { maxMultiviewViewCount: 6, maxMultiviewInstanceIndex: (1 << 27) - 1 },
     [STYPE.PROTECTED_MEMORY_PROPERTIES]: { protectedNoFault: 0 },
-    [STYPE.MAINTENANCE_3_PROPERTIES]: { maxPerSetDescriptors: 1024, maxMemoryAllocationSize: 1024 * MB },
-    // VK_DRIVER_ID_MESA_VENUS is the guest's; this is the renderer's
-    [STYPE.TIMELINE_SEMAPHORE_PROPERTIES]: { maxTimelineSemaphoreValueDifference: 0xFFFFFFFF },
-    [STYPE.DRIVER_PROPERTIES]: { driverID: 0, driverName: "v86 WebGPU", driverInfo: "WebGPU through the v86 renderer",
-        conformanceVersion: { major: 0, minor: 0, subminor: 0, patch: 0 } },
+    [STYPE.MAINTENANCE_3_PROPERTIES]: { maxPerSetDescriptors: MAX_PER_SET_DESCRIPTORS, maxMemoryAllocationSize: 1024 * MB },
+    [STYPE.TIMELINE_SEMAPHORE_PROPERTIES]: TIMELINE_SEMAPHORE,
+    [STYPE.DRIVER_PROPERTIES]: DRIVER,
+    [STYPE.FLOAT_CONTROLS_PROPERTIES]: FLOAT_CONTROLS,
+    [STYPE.DEPTH_STENCIL_RESOLVE_PROPERTIES]: DEPTH_STENCIL_RESOLVE,
+    [STYPE.TEXEL_BUFFER_ALIGNMENT_PROPERTIES]: TEXEL_BUFFER_ALIGNMENT,
+    [STYPE.MAINTENANCE_4_PROPERTIES]: MAINTENANCE_4,
     // (VX captures in a compute pass: one stream, 4 buffers, GL ES's interleaved 64 components and more)
     [STYPE.TRANSFORM_FEEDBACK_PROPERTIES]: { maxTransformFeedbackStreams: 1, maxTransformFeedbackBuffers: 4,
         maxTransformFeedbackBufferSize: 1024 * MB, maxTransformFeedbackStreamDataSize: 512, maxTransformFeedbackBufferDataSize: 512,
@@ -293,13 +375,55 @@ const CHAIN_PROPERTIES = {
     [STYPE.PROVOKING_VERTEX_PROPERTIES]: { provokingVertexModePerPipeline: 1, transformFeedbackPreservesTriangleFanProvokingVertex: 0 },
 };
 
-/** Features of chain structs, by sType (absent: all false) */
-const CHAIN_FEATURES = {
-    [STYPE.TIMELINE_SEMAPHORE_FEATURES]: { timelineSemaphore: 1 },
-    [STYPE.DYNAMIC_RENDERING_FEATURES]: { dynamicRendering: 1 },
-    [STYPE.TRANSFORM_FEEDBACK_FEATURES]: { transformFeedback: 1, geometryStreams: 0 },
-    [STYPE.PROVOKING_VERTEX_FEATURES]: { provokingVertexLast: 1, transformFeedbackPreservesProvokingVertex: 0 },
-};
+// The promoted feature and its original extension structure describe the same capability.
+const CHAIN_FEATURES = [
+    [[STYPE.VULKAN_1_1_FEATURES, STYPE.MULTIVIEW_FEATURES], { multiview: 1 }, "experimental_multiview"],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.TIMELINE_SEMAPHORE_FEATURES], { timelineSemaphore: 1 }],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.HOST_QUERY_RESET_FEATURES], { hostQueryReset: 1 }],
+    [[STYPE.VULKAN_1_2_FEATURES], { subgroupBroadcastDynamicId: 1 }, "experimental_core12"],
+    [[STYPE.VULKAN_1_2_FEATURES], { samplerMirrorClampToEdge: 1 }, "experimental_mirror_clamp"],
+    // None of the optional 8/16/64-bit integer or float16 arithmetic
+    // features are exposed. Any future numeric type must also support
+    // the subgroup operations before the candidate can expose it.
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES], { shaderSubgroupExtendedTypes: 1 }, "experimental_core12"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.DYNAMIC_RENDERING_FEATURES], { dynamicRendering: 1 }],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.SHADER_TERMINATE_INVOCATION_FEATURES], { shaderTerminateInvocation: 1 }, "experimental_terminate_invocation"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES], { shaderDemoteToHelperInvocation: 1 }, "experimental_helper_query"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.PIPELINE_CREATION_CACHE_CONTROL_FEATURES], { pipelineCreationCacheControl: 1 }, "experimental_pipeline_cache_control"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.ZERO_INITIALIZE_WORKGROUP_FEATURES], { shaderZeroInitializeWorkgroupMemory: 1 }, "experimental_zero_workgroup"],
+    [[STYPE.TRANSFORM_FEEDBACK_FEATURES], { transformFeedback: 1 }],
+    [[STYPE.PROVOKING_VERTEX_FEATURES], { provokingVertexLast: 1 }],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.IMAGELESS_FRAMEBUFFER_FEATURES], { imagelessFramebuffer: 1 }],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.VULKAN_MEMORY_MODEL_FEATURES], { vulkanMemoryModel: 1, vulkanMemoryModelDeviceScope: 1 }, "experimental_serial_compute"],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.BUFFER_DEVICE_ADDRESS_FEATURES], { bufferDeviceAddress: 1 }, "experimental_address"],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES], { uniformBufferStandardLayout: 1 }, "experimental_uniform_layout"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.SYNCHRONIZATION_2_FEATURES], { synchronization2: 1 }, "experimental_sync2"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.SUBGROUP_SIZE_CONTROL_FEATURES], { subgroupSizeControl: 1, computeFullSubgroups: 1 },
+        "experimental_subgroup_size_control"],
+    [[STYPE.ROBUSTNESS_2_FEATURES], { nullDescriptor: 1 }, "experimental_null_descriptor"],
+    [[STYPE.ROBUSTNESS_2_FEATURES], { robustBufferAccess2: 1 }, "experimental_robust_buffers"],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.SCALAR_BLOCK_LAYOUT_FEATURES], { scalarBlockLayout: 1 }, "experimental_robust_buffers"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.IMAGE_ROBUSTNESS_FEATURES], { robustImageAccess: 1 }, "experimental_robust_images"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.INTEGER_DOT_PRODUCT_FEATURES], { shaderIntegerDotProduct: 1 }, "experimental_integer_dot"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.MAINTENANCE_4_FEATURES], { maintenance4: 1 }, "experimental_maintenance4"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.PRIVATE_DATA_FEATURES], { privateData: 1 }, "guest_private_data"],
+    [[STYPE.VULKAN_1_3_FEATURES, STYPE.INLINE_UNIFORM_BLOCK_FEATURES], { inlineUniformBlock: 1 }, "experimental_inline_uniform_block"],
+    [[STYPE.VULKAN_1_2_FEATURES, STYPE.SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES], { separateDepthStencilLayouts: 1 }, "experimental_separate_depth_stencil"],
+    [[STYPE.EXTENDED_DYNAMIC_STATE_FEATURES], { extendedDynamicState: 1 }, "experimental_dynamic_state"],
+    [[STYPE.EXTENDED_DYNAMIC_STATE_2_FEATURES], { extendedDynamicState2: 1 }, "experimental_dynamic_state"],
+    [[STYPE.VULKAN_1_4_FEATURES, STYPE.HOST_IMAGE_COPY_FEATURES], { hostImageCopy: 1 }, "experimental_host_image_copy"],
+];
+
+/** @return {!Object} Supported values for a chain struct, for query and device creation. */
+export function chain_features(sType, profile)
+{
+    const values = {};
+    for(const [types, fields, option] of CHAIN_FEATURES)
+    {
+        if((!option || profile?.[option]) && types.includes(sType)) Object.assign(values, fields);
+    }
+    return values;
+}
 
 /**
  * Fill what a request's chain asks for
@@ -316,22 +440,72 @@ function fill_chain(chain, table)
 }
 
 /** @param {!Object} out VkPhysicalDeviceFeatures2 (its chain) */
-export function features2(out)
+export function features2(out, profile = null)
 {
-    out.features = FEATURES;
-    fill_chain(out.pNext, CHAIN_FEATURES);
+    out.features = features(profile);
+    for(let s = out.pNext; s; s = s.pNext)
+    {
+        const values = chain_features(s.sType, profile);
+        for(const name of DEVICE_FEATURE_FIELDS[s.sType] || []) s[name] = values[name] || 0;
+    }
 }
 
 /** @param {!Object} out VkPhysicalDeviceProperties2 (its chain) */
-export function properties2(out, expanded_descriptors = false)
+export function properties2(out, profile)
 {
-    out.properties = properties(expanded_descriptors);
+    out.properties = properties(!!profile?.experimental_descriptors, !!profile?.experimental_geometry, api_version(profile),
+        !!profile?.experimental_cull_distances, !!profile?.experimental_clip_distances, !!profile?.experimental_multi_viewport,
+        !!profile?.experimental_large_points);
     fill_chain(out.pNext, CHAIN_PROPERTIES);
+    for(let s = out.pNext; s; s = s.pNext)
+    {
+        const core13 = s.sType === STYPE.VULKAN_1_3_PROPERTIES;
+        if(core13 && profile?.experimental_maintenance4) Object.assign(s, MAINTENANCE_4);
+        if(profile?.experimental_inline_uniform_block)
+        {
+            if(s.sType === STYPE.INLINE_UNIFORM_BLOCK_PROPERTIES || core13) Object.assign(s, INLINE_UNIFORM_BLOCK_PROPERTIES);
+            if(core13) s.maxInlineUniformTotalSize = 4 * MAX_INLINE_UNIFORM_BLOCK_SIZE;
+        }
+        if(profile?.experimental_subgroup_size_control && (core13 || s.sType === STYPE.SUBGROUP_SIZE_CONTROL_PROPERTIES))
+        {
+            s.minSubgroupSize = SUBGROUP.subgroupSize;
+            s.maxSubgroupSize = SUBGROUP.subgroupSize;
+            s.maxComputeWorkgroupSubgroups = LIMITS.maxComputeWorkGroupInvocations;
+            s.requiredSubgroupSizeStages = SUBGROUP.subgroupSupportedStages;
+        }
+        if(profile?.experimental_subgroup_size_control || profile?.experimental_core12)
+        {
+            // VK_SUBGROUP_FEATURE_BALLOT_BIT. The renderer implements all
+            // ballot operations for the profile's one invocation per subgroup.
+            if(s.sType === STYPE.SUBGROUP_PROPERTIES) s.supportedOperations |= 8;
+            if(s.sType === STYPE.VULKAN_1_1_PROPERTIES) s.subgroupSupportedOperations |= 8;
+        }
+        if((profile?.experimental_null_descriptor || profile?.experimental_robust_buffers) && s.sType === STYPE.ROBUSTNESS_2_PROPERTIES)
+        {
+            s.robustStorageBufferAccessSizeAlignment = 4;
+            s.robustUniformBufferAccessSizeAlignment = 16;
+        }
+    }
 }
 
-export function features()
+export function features(profile = null)
 {
-    return FEATURES;
+    if(!profile?.experimental_depth_clamp && !profile?.experimental_sample_rate_shading &&
+        !profile?.experimental_geometry && !profile?.experimental_precise_occlusion && !profile?.experimental_cull_distances &&
+        !profile?.experimental_non_solid && !profile?.experimental_clip_distances && !profile?.experimental_multi_viewport &&
+        !profile?.experimental_bc_native && !profile?.experimental_large_points) return FEATURES;
+    const enabled = { ...FEATURES };
+    if(profile.experimental_depth_clamp) enabled.depthClamp = 1;
+    if(profile.experimental_sample_rate_shading) enabled.sampleRateShading = 1;
+    if(profile.experimental_geometry) enabled.geometryShader = 1;
+    if(profile.experimental_precise_occlusion) enabled.occlusionQueryPrecise = 1;
+    if(profile.experimental_cull_distances) enabled.shaderCullDistance = 1;
+    if(profile.experimental_clip_distances) enabled.shaderClipDistance = 1;
+    if(profile.experimental_multi_viewport) enabled.multiViewport = 1;
+    if(profile.experimental_non_solid) enabled.fillModeNonSolid = 1;
+    if(profile.experimental_bc_native) enabled.textureCompressionBC = 1;
+    if(profile.experimental_large_points) enabled.largePoints = 1;
+    return enabled;
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +560,8 @@ const F = {
 
 /**
  * VkFormat: [WebGPU texture format or null, capabilities, WebGPU vertex
- * format or null, texel block bytes]. Capabilities: f filterable float,
+ * format or null, texel block bytes, optional square block width,
+ * optional signed component width for vertex-only scaled formats (negative for signed inputs)]. Capabilities: f filterable float,
  * x unfilterable float, i integer, r renderable, b blendable, m 4x
  * multisampled, s storage, d depth/stencil, c copies through buffers, p
  * 16-bit packed texels stored as the texture format's (VX converts them in
@@ -408,15 +583,17 @@ export const FORMATS = {
     21: ["rg8sint", "irmc", "sint8x2", 2],             // R8G8_SINT
     37: ["rgba8unorm", "frbmsc", "unorm8x4", 4],       // R8G8B8A8_UNORM
     38: ["rgba8snorm", "fsc", "snorm8x4", 4],          // R8G8B8A8_SNORM
+    39: [null, "", "float32x4", 4, 0, 8],            // R8G8B8A8_USCALED
     41: ["rgba8uint", "irmsc", "uint8x4", 4],          // R8G8B8A8_UINT
     42: ["rgba8sint", "irmsc", "sint8x4", 4],          // R8G8B8A8_SINT
     43: ["rgba8unorm-srgb", "frbmc", null, 4],         // R8G8B8A8_SRGB
     44: ["bgra8unorm", "frbmc", "unorm8x4-bgra", 4],   // B8G8R8A8_UNORM
     50: ["bgra8unorm-srgb", "frbmc", null, 4],         // B8G8R8A8_SRGB
-    51: ["rgba8unorm", "frbmsc", "unorm8x4", 4],       // A8B8G8R8_UNORM_PACK32
-    52: ["rgba8snorm", "fsc", "snorm8x4", 4],          // A8B8G8R8_SNORM_PACK32
-    55: ["rgba8uint", "irmsc", "uint8x4", 4],          // A8B8G8R8_UINT_PACK32
-    56: ["rgba8sint", "irmsc", "sint8x4", 4],          // A8B8G8R8_SINT_PACK32
+    // Packed A8B8G8R8 formats have no matching typed SPIR-V storage format.
+    51: ["rgba8unorm", "frbmc", "unorm8x4", 4],        // A8B8G8R8_UNORM_PACK32
+    52: ["rgba8snorm", "fc", "snorm8x4", 4],           // A8B8G8R8_SNORM_PACK32
+    55: ["rgba8uint", "irmc", "uint8x4", 4],           // A8B8G8R8_UINT_PACK32
+    56: ["rgba8sint", "irmc", "sint8x4", 4],           // A8B8G8R8_SINT_PACK32
     57: ["rgba8unorm-srgb", "frbmc", null, 4],         // A8B8G8R8_SRGB_PACK32
     64: ["rgb10a2unorm", "frbmc", "unorm10-10-10-2", 4], // A2B10G10R10_UNORM_PACK32
     68: ["rgb10a2uint", "irmc", null, 4],              // A2B10G10R10_UINT_PACK32
@@ -427,16 +604,18 @@ export const FORMATS = {
     76: ["r16float", "frbmc", "float16", 2],           // R16_SFLOAT
     77: [null, "", "unorm16x2", 4],                    // R16G16_UNORM
     78: [null, "", "snorm16x2", 4],                    // R16G16_SNORM
+    80: [null, "", "float32x2", 4, 0, -16],           // R16G16_SSCALED
     81: ["rg16uint", "irmc", "uint16x2", 4],           // R16G16_UINT
     82: ["rg16sint", "irmc", "sint16x2", 4],           // R16G16_SINT
     83: ["rg16float", "frbmc", "float16x2", 4],        // R16G16_SFLOAT
     91: [null, "", "unorm16x4", 8],                    // R16G16B16A16_UNORM
     92: [null, "", "snorm16x4", 8],                    // R16G16B16A16_SNORM
+    94: [null, "", "float32x4", 8, 0, -16],           // R16G16B16A16_SSCALED
     95: ["rgba16uint", "irmsc", "uint16x4", 8],        // R16G16B16A16_UINT
     96: ["rgba16sint", "irmsc", "sint16x4", 8],        // R16G16B16A16_SINT
     97: ["rgba16float", "frbmsc", "float16x4", 8],     // R16G16B16A16_SFLOAT
-    98: ["r32uint", "irmsc", "uint32", 4],             // R32_UINT
-    99: ["r32sint", "irmsc", "sint32", 4],             // R32_SINT
+    98: ["r32uint", "irsc", "uint32", 4],              // R32_UINT (WebGPU is single-sampled)
+    99: ["r32sint", "irsc", "sint32", 4],              // R32_SINT
     100: ["r32float", "xrmsc", "float32", 4],          // R32_SFLOAT
     101: ["rg32uint", "irsc", "uint32x2", 8],          // R32G32_UINT
     102: ["rg32sint", "irsc", "sint32x2", 8],          // R32G32_SINT
@@ -459,6 +638,23 @@ export const FORMATS = {
     // (GL ES 3.0's DEPTH32F_STENCIL8: WebGPU's optional depth32float-stencil8,
     // which VX makes depth24plus-stencil8 on a device without it)
     130: ["depth32float-stencil8", "dmc", null, 8],    // D32_SFLOAT_S8_UINT
+    // Vulkan BC1 RGB uses the same blocks as BC1 RGBA with implicit alpha 1.
+    131: ["bc1-rgba-unorm", "fc", null, 8, 4],
+    132: ["bc1-rgba-unorm-srgb", "fc", null, 8, 4],
+    133: ["bc1-rgba-unorm", "fc", null, 8, 4],
+    134: ["bc1-rgba-unorm-srgb", "fc", null, 8, 4],
+    135: ["bc2-rgba-unorm", "fc", null, 16, 4],
+    136: ["bc2-rgba-unorm-srgb", "fc", null, 16, 4],
+    137: ["bc3-rgba-unorm", "fc", null, 16, 4],
+    138: ["bc3-rgba-unorm-srgb", "fc", null, 16, 4],
+    139: ["bc4-r-unorm", "fc", null, 8, 4],
+    140: ["bc4-r-snorm", "fc", null, 8, 4],
+    141: ["bc5-rg-unorm", "fc", null, 16, 4],
+    142: ["bc5-rg-snorm", "fc", null, 16, 4],
+    143: ["bc6h-rgb-ufloat", "fc", null, 16, 4],
+    144: ["bc6h-rgb-float", "fc", null, 16, 4],
+    145: ["bc7-rgba-unorm", "fc", null, 16, 4],
+    146: ["bc7-rgba-unorm-srgb", "fc", null, 16, 4],
 };
 
 /**
@@ -466,15 +662,17 @@ export const FORMATS = {
  * @param {number} format
  * @return {{linearTilingFeatures: number, optimalTilingFeatures: number, bufferFeatures: number}}
  */
-export function format_properties(format)
+export function format_properties(format, experimental_bc = false, native_bc = false)
 {
     const entry = FORMATS[format];
-    if(!entry) return { linearTilingFeatures: 0, optimalTilingFeatures: 0, bufferFeatures: 0 };
+    if(!entry || entry[4] && !native_bc && (!experimental_bc || format < 133 || format > 138))
+        return { linearTilingFeatures: 0, optimalTilingFeatures: 0, bufferFeatures: 0 };
     const [texture, caps, vertex] = entry;
     let optimal = 0;
     if(texture)
     {
-        optimal |= F.SAMPLED | F.BLIT_SRC;
+        optimal |= F.SAMPLED;
+        if(!entry[4] || native_bc) optimal |= F.BLIT_SRC;
         if(caps.includes("f")) optimal |= F.LINEAR;
         if(caps.includes("r")) optimal |= F.COLOR | F.BLIT_DST;
         if(caps.includes("b")) optimal |= F.BLEND;
@@ -483,6 +681,14 @@ export function format_properties(format)
         if(caps.includes("c")) optimal |= F.TRANSFER_SRC | F.TRANSFER_DST;
     }
     return { linearTilingFeatures: 0, optimalTilingFeatures: optimal, bufferFeatures: vertex ? F.VERTEX : 0 };
+}
+
+// VkFormatFeatureFlagBits2 adds a bit for sampling a depth aspect with a
+// comparison sampler. Stencil-only S8_UINT has no depth aspect.
+export function format_image_features2(format, features)
+{
+    const depth_sampled = (features & F.SAMPLED) && FORMATS[format]?.[1].includes("d") && format !== 127;
+    return depth_sampled ? features + 0x200000000 : features;
 }
 
 // VkImageUsageFlagBits -> the format features they need
@@ -514,14 +720,16 @@ export function host_copy_configuration(format, type, tiling, usage, flags)
  * @param {number} usage
  * @param {number} flags VkImageCreateFlags
  */
-export function image_format_properties(format, type, tiling, usage, flags, experimental_host_copy = false)
+export function image_format_properties(format, type, tiling, usage, flags, experimental_host_copy = false, experimental_bc = false, native_bc = false)
 {
     const entry = FORMATS[format];
     const host_transfer = usage & HOST_TRANSFER_USAGE;
     if(host_transfer && (!experimental_host_copy || !host_copy_configuration(format, type, tiling, usage, flags))) return null;
     // (optimal tiling, and the linear modifier's: an image is a texture either way)
     if(!entry || !entry[0] || tiling !== 0 && tiling !== TILING_DRM_FORMAT_MODIFIER) return null;
-    const features = format_properties(format).optimalTilingFeatures;
+    if(entry[4] && (!(type === 1 || native_bc && type === 2) || tiling !== 0 || flags & ~0x18 || usage & ~7)) return null;
+    const features = format_properties(format, experimental_bc, native_bc).optimalTilingFeatures;
+    if(!features) return null;
     for(const [bit, need] of USAGE_FEATURES)
     {
         if(usage & bit && !(features & need)) return null;
@@ -549,6 +757,8 @@ export function image_format_properties(format, type, tiling, usage, flags, expe
 /** Device extensions, name: spec version (each one the executor backs) */
 export const DEVICE_EXTENSIONS = {
     "VK_KHR_driver_properties": 1,
+    "VK_EXT_host_query_reset": 1,
+    "VK_KHR_format_feature_flags2": 2,
     // (the device keeps the values; one queue runs in order)
     "VK_KHR_timeline_semaphore": 2,
     // sync files: the driver makes them itself (a SUBMIT_3D on the queue's
@@ -571,6 +781,7 @@ export const DEVICE_EXTENSIONS = {
     // dma-buf swapchain images (its software WSI only without it); the
     // Android driver (tools/a64_venus/venus-android.patch) imports without it
     "VK_KHR_image_format_list": 1,
+    "VK_KHR_imageless_framebuffer": 1,
     "VK_EXT_image_drm_format_modifier": 2,
     "VK_EXT_queue_family_foreign": 1,
     // (captured in a compute pass, VX: what GL ES 3.0 needs, so that ANGLE gives it)

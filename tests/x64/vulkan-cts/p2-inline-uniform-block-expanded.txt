@@ -1,0 +1,4 @@
+dEQP-VK.binding_model.descriptor_copy.compute.inline_uniform_block_3
+dEQP-VK.binding_model.descriptor_copy.compute.inline_uniform_block_6
+dEQP-VK.binding_model.descriptor_copy.graphics.inline_uniform_block_3
+dEQP-VK.binding_model.descriptor_copy.graphics.inline_uniform_block_6

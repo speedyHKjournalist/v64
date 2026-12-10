@@ -99,3 +99,130 @@ fn returns(block: &mut Block, expressions: &mut naga::Arena<Expression>, ty: Han
         i += 1;
     }
 }
+
+/// Force four-sample shading by making the sample index affect raster coverage.
+pub fn per_sample(module: &mut naga::Module, alpha_to_coverage: bool) -> Result<(), &'static str> {
+    let uint = module.types.insert(Type { name: None, inner: TypeInner::Scalar(Scalar::U32) }, Span::UNDEFINED);
+    let float4 = module.types.insert(Type { name: None, inner: TypeInner::Vector { size: naga::VectorSize::Quad, scalar: Scalar::F32 } }, Span::UNDEFINED);
+    for entry in 0..module.entry_points.len() {
+        if module.entry_points[entry].stage != naga::ShaderStage::Fragment { continue; }
+        let mut shader = core::mem::take(&mut module.entry_points[entry].function);
+        let mut wrapper = naga::Function { arguments: shader.arguments.clone(), ..Default::default() };
+        let sample_index = wrapper.arguments.iter().position(|argument| argument.binding == Some(Binding::BuiltIn(BuiltIn::SampleIndex)))
+            .unwrap_or_else(|| {
+                wrapper.arguments.push(naga::FunctionArgument { name: None, ty: uint, binding: Some(Binding::BuiltIn(BuiltIn::SampleIndex)) });
+                wrapper.arguments.len() - 1
+            });
+        let inputs: Vec<_> = (0..wrapper.arguments.len())
+            .map(|index| append(&mut wrapper, Expression::FunctionArgument(index as u32))).collect();
+        let one = append(&mut wrapper, Expression::Literal(Literal::U32(1)));
+        let zero = append(&mut wrapper, Expression::Literal(Literal::U32(0)));
+        let half = append(&mut wrapper, Expression::Literal(Literal::F32(0.5)));
+        let quarter = append(&mut wrapper, Expression::Literal(Literal::F32(0.25)));
+        let positions = shader.arguments.iter().any(|argument| matches!(argument.binding, Some(Binding::BuiltIn(BuiltIn::Position { .. }))))
+            .then(|| [[0.375, 0.875, 0.125, 0.625], [0.125, 0.375, 0.625, 0.875]]
+                .map(|axis| axis.map(|offset| append(&mut wrapper, Expression::Literal(Literal::F32(offset))))));
+        let first = wrapper.expressions.len();
+        let bit = binary(&mut wrapper, naga::BinaryOperator::ShiftLeft, one, inputs[sample_index]);
+        let mut args = Vec::with_capacity(shader.arguments.len());
+        for (argument, input) in shader.arguments.iter_mut().zip(&inputs) {
+            let value = match argument.binding.take() {
+                Some(Binding::BuiltIn(BuiltIn::SampleMask)) => binary(&mut wrapper, naga::BinaryOperator::And, *input, bit),
+                Some(Binding::BuiltIn(BuiltIn::Position { .. })) =>
+                    sample_position(&mut wrapper, float4, *input, inputs[sample_index], positions.unwrap()),
+                _ => *input,
+            };
+            args.push(value);
+        }
+        emit(&mut wrapper, first);
+
+        let (mut members, span, single) = match &mut shader.result {
+            Some(result) => match result.binding.take() {
+                Some(binding) => (Vec::from([naga::StructMember { name: None, ty: result.ty, binding: Some(binding), offset: 0 }]),
+                    module.types[result.ty].inner.size(module.to_ctx()), true),
+                None => match &module.types[result.ty].inner {
+                    TypeInner::Struct { members, span } => (members.clone(), *span, false),
+                    _ => return Err("unbound fragment result in sample shading"),
+                },
+            },
+            None => (Vec::new(), 0, false),
+        };
+        let returns_value = shader.result.is_some();
+        let shader = module.functions.append(shader, Span::UNDEFINED);
+        let result = returns_value.then(|| append(&mut wrapper, Expression::CallResult(shader)));
+        wrapper.body.push(Statement::Call { function: shader, arguments: args, result }, Span::UNDEFINED);
+        let first = wrapper.expressions.len();
+        let mut values: Vec<_> = result.into_iter().flat_map(|value| (0..members.len()).map(move |index| (index, value)))
+            .map(|(index, value)| if single { value } else { access(&mut wrapper, value, index as u32) }).collect();
+
+        let mut mask = bit;
+        if alpha_to_coverage {
+            let color = members.iter().position(|member| matches!(member.binding,
+                Some(Binding::Location { location: 0, blend_src: None | Some(0), .. })));
+            if let Some(color) = color {
+                if module.types[members[color].ty].inner == module.types[float4].inner {
+                    // WebGPU prohibits native alpha-to-coverage with a shader mask. Vulkan allows
+                    // a proportional coverage mapping, so divide the alpha interval into four thresholds.
+                    let alpha = access(&mut wrapper, values[color], 3);
+                    let sample = append(&mut wrapper, Expression::As { expr: inputs[sample_index], kind: ScalarKind::Float, convert: Some(4) });
+                    let midpoint = binary(&mut wrapper, naga::BinaryOperator::Add, sample, half);
+                    let threshold = binary(&mut wrapper, naga::BinaryOperator::Multiply, midpoint, quarter);
+                    let covered = binary(&mut wrapper, naga::BinaryOperator::GreaterEqual, alpha, threshold);
+                    mask = append(&mut wrapper, Expression::Select { condition: covered, accept: mask, reject: zero });
+                }
+            }
+        }
+        let mask_binding = Some(Binding::BuiltIn(BuiltIn::SampleMask));
+        let span = if let Some(index) = members.iter().position(|member| member.binding == mask_binding) {
+            values[index] = binary(&mut wrapper, naga::BinaryOperator::And, values[index], mask);
+            span
+        } else {
+            let offset = span.next_multiple_of(4);
+            members.push(naga::StructMember { name: None, ty: uint, binding: mask_binding, offset });
+            values.push(mask);
+            (offset + 4).next_multiple_of(16)
+        };
+        let output = module.types.insert(Type { name: None, inner: TypeInner::Struct { members, span } }, Span::UNDEFINED);
+        wrapper.result = Some(naga::FunctionResult { ty: output, binding: None });
+        let value = append(&mut wrapper, Expression::Compose { ty: output, components: values });
+        emit(&mut wrapper, first);
+        wrapper.body.push(Statement::Return { value: Some(value) }, Span::UNDEFINED);
+        module.entry_points[entry].function = wrapper;
+    }
+    Ok(())
+}
+
+fn sample_position(function: &mut naga::Function, float4: Handle<Type>, position: Handle<Expression>,
+    sample: Handle<Expression>, offsets: [[Handle<Expression>; 4]; 2]) -> Handle<Expression>
+{
+    // WGSL position.xy identifies the pixel center even in sample-frequency shaders.
+    let mut components = Vec::with_capacity(4);
+    for (axis, offsets) in offsets.into_iter().enumerate() {
+        let coord = access(function, position, axis as u32);
+        let pixel = append(function, Expression::Math { fun: naga::MathFunction::Floor, arg: coord, arg1: None, arg2: None, arg3: None });
+        let axis_offsets = append(function, Expression::Compose { ty: float4, components: Vec::from(offsets) });
+        let offset = append(function, Expression::Access { base: axis_offsets, index: sample });
+        components.push(binary(function, naga::BinaryOperator::Add, pixel, offset));
+    }
+    components.push(access(function, position, 2));
+    components.push(access(function, position, 3));
+    append(function, Expression::Compose { ty: float4, components })
+}
+
+fn append(function: &mut naga::Function, expr: Expression) -> Handle<Expression> {
+    function.expressions.append(expr, Span::UNDEFINED)
+}
+
+fn access(function: &mut naga::Function, base: Handle<Expression>, index: u32) -> Handle<Expression> {
+    append(function, Expression::AccessIndex { base, index })
+}
+
+fn binary(function: &mut naga::Function, op: naga::BinaryOperator, left: Handle<Expression>, right: Handle<Expression>) -> Handle<Expression> {
+    append(function, Expression::Binary { op, left, right })
+}
+
+fn emit(function: &mut naga::Function, first: usize) {
+    if function.expressions.len() > first {
+        function.body.push(Statement::Emit(function.expressions.range_from(first)), Span::UNDEFINED);
+    }
+}

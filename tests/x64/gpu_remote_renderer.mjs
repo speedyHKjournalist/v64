@@ -10,7 +10,7 @@
 // GL_CHROME selects the browser. Frames on the socket: a type byte, then
 //   1 submit: seq (u32), the batch      2 reset      7 submit of a GX batch
 //   3 write: offset (u32), the bytes    4 done: seq (u32)
-//   5 lost: the reason (UTF-8)          6 ready (the renderer is up)
+//   5 lost: the reason (UTF-8)          6 ready: optional Vulkan profile capability bits (u8)
 //   8 log: a line of the renderer's     9 submit of a VX batch (Venus)
 //   10 caps: presentation/BC flags      11 hello: ask for renderer capabilities
 //   12 webgpu_info: actual executor adapter and device properties (JSON)
@@ -24,7 +24,7 @@ import { createHash as create_hash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13, helper_query_draws: 14 };
 
 /** One binary WebSocket frame, server to client (not masked) */
 function frame(payload)
@@ -107,14 +107,14 @@ export function frame_reader(on_message)
 }
 
 /**
- * @param {{timeout: (number|undefined), shader_dir: (string|undefined)}=} options
+ * @param {{timeout: (number|undefined), shader_dir: (string|undefined), maintenance4: (boolean|undefined), depth_clamp: (boolean|undefined), bc_textures: (boolean|undefined), precise_occlusion: (boolean|undefined), helper_query: (boolean|undefined)}=} options
  * @return {!Promise<{renderer: !Object, close: function(), stats: !Object}>}
  */
 export async function create_remote_renderer(options = {})
 {
     let socket = null, to_device = null, ready_resolve, ready_reject, closing = false;
     const ready = new Promise((resolve, reject) => { ready_resolve = resolve; ready_reject = reject; });
-    const stats = { batches: 0, bytes: 0, writes: 0 };
+    const stats = { batches: 0, bytes: 0, writes: 0, drawErrors: 0 };
     let webgpu = null;
     const executable = process.env.GL_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     const software = process.env.GL_SWIFTSHADER === "1";
@@ -139,11 +139,23 @@ export async function create_remote_renderer(options = {})
         connection.on("data", frame_reader(message => {
             if(!message) return;
             const type = message[0];
-            if(type === TYPES.ready) { ready_resolve(); return; }
-            if(type === TYPES.log) { const line = message.subarray(1).toString(); if(options.on_log) options.on_log(line); else console.log("renderer: " + line); return; }
+            if(type === TYPES.ready) { ready_resolve(message[1] || 0); return; }
+            if(type === TYPES.log)
+            {
+                const line = message.subarray(1).toString();
+                if(/^\[vx\] VX op (?:31|32|33) failed:/.test(line)) stats.drawErrors++;
+                if(options.on_log) options.on_log(line);
+                else console.log("renderer: " + line);
+                return;
+            }
             if(type === TYPES.serial_dispatches && options.serial_compute && message.length === 5)
             {
                 stats.serialDispatches = (stats.serialDispatches || 0) + message.readUInt32LE(1);
+                return;
+            }
+            if(type === TYPES.helper_query_draws && options.helper_query && message.length === 5)
+            {
+                stats.helperQueryDraws = (stats.helperQueryDraws || 0) + message.readUInt32LE(1);
                 return;
             }
             if(type === TYPES.webgpu_info && options.webgpu_info)
@@ -183,7 +195,11 @@ export async function create_remote_renderer(options = {})
         ...(software ? ["--use-webgpu-adapter=swiftshader", "--use-gpu-in-tests"] : []),
         ...(options.webgpu_info ? ["--enable-webgpu-developer-features"] : []),
         `http://127.0.0.1:${port}/tests/glbridge/${options.page || "svga_remote_renderer.html"}?ws=ws://127.0.0.1:${port}/renderer` +
-            (options.webgpu_info ? "&webgpu_info=1" : "") + (options.serial_compute ? "&serial_compute=1" : ""),
+            (options.webgpu_info ? "&webgpu_info=1" : "") + (options.serial_compute ? "&serial_compute=1" : "") +
+            (options.maintenance4 ? "&maintenance4=1" : "") + (options.depth_clamp ? "&depth_clamp=1" : "") +
+            (options.bc_textures ? "&bc_textures=1" : "") + (options.bc_native ? "&bc_native=1" : "") +
+            (options.precise_occlusion ? "&precise_occlusion=1" : "") +
+            (options.helper_query ? "&helper_query=1" : "") + (options.clip_distances ? "&clip_distances=1" : ""),
     ], { stdio: ["ignore", "ignore", "pipe"] });
     // A harness stopped by a signal skips close(); Chrome would outlive it
     const kill_browser = () => browser.kill("SIGKILL");
@@ -203,7 +219,17 @@ export async function create_remote_renderer(options = {})
     const timer = setTimeout(() => ready_reject(new Error("the renderer page did not come up\n" + stderr)), options.timeout || 30000);
     try
     {
-        await ready;
+        const features = await ready;
+        if(options.maintenance4 && !(features & 1))
+            throw new Error("The WebGPU device needs a 1 GiB buffer limit for Venus maintenance4");
+        if(options.depth_clamp && !(features & 2))
+            throw new Error("The WebGPU device needs depth-clip-control for Venus depth clamp");
+        if(options.bc_textures && !(features & 4))
+            throw new Error("The WebGPU device needs texture-compression-bc for the Venus BC experiment");
+        if(options.bc_native && !(features & 16))
+            throw new Error("The Venus full BC profile needs native 2D/3D BC, unaligned compressed textures and component swizzle");
+        if(options.clip_distances && !(features & 8))
+            throw new Error("The WebGPU device needs clip-distances for the Venus clipping experiment");
     }
     catch(error)
     {

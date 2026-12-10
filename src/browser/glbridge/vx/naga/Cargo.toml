@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+half = { version = "2.7", default-features = false }
 naga = { version = "30.0.0", default-features = false, features = ["spv-in", "wgsl-out"] }
 spirv = "0.4"
 

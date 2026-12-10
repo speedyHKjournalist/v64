@@ -1,7 +1,9 @@
 import "../../../src/browser/glbridge/vx/vx_executor.js";
 import { runDeviceScopePrototype } from "./device-scope.mjs";
 import { runPhasedFragment } from "./fragment-device-scope.mjs";
-import { runBoundedLoop, runControlBarrier, runSerialCompute } from "./serial-compute.mjs";
+import { runBoundedLoop, runControlBarrier, runQueueFamily, runSerialCompute } from "./serial-compute.mjs";
+import { compileSpirv } from "./descriptor-mapping.mjs";
+import { STAGE } from "../../../src/gles/glslang.js";
 
 const capability = {
     Shader: 1, Int16: 22, SampledImageArrayDynamicIndexing: 29, Int8: 39, GroupNonUniform: 61, GroupNonUniformBallot: 64, GroupNonUniformClustered: 67,
@@ -159,9 +161,34 @@ async function spirvControl(context)
     return { mode: "native", evidence: { ...translated.evidence, before: 31, after: words(out)[0] } };
 }
 
-async function sampledImageArray({ device, readBytes, check })
+async function nonUniformSampledImageShader(device, check)
 {
-    const shader = await translate({ device, check }, "sampled-image-array-dynamic");
+    const [{ words }] = await compileSpirv([{ stage: STAGE.compute, source: `#version 450
+        #extension GL_EXT_nonuniform_qualifier : require
+        layout(local_size_x=6) in;
+        layout(set=0,binding=0) uniform sampler2D textures[3];
+        layout(set=0,binding=1,std430) readonly buffer Selectors { uint value[]; } indices;
+        layout(set=0,binding=2,std430) writeonly buffer Colors { vec4 value[]; } outputBuffer;
+        void main() {
+            uint x = gl_GlobalInvocationID.x;
+            outputBuffer.value[x] = textureLod(textures[nonuniformEXT(indices.value[x])], vec2(1.25, 0.5), 0);
+        }
+    ` }], check);
+    let nonUniform = false;
+    for(let i = 5; i < words.length; i += words[i] >>> 16)
+        nonUniform ||= (words[i] & 0xFFFF) === 71 && words[i + 2] === 5300;
+    check(nonUniform, "the GLSL shader must include a SPIR-V NonUniform decoration");
+    const spirv = new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
+    const vx = new globalThis.V86VXExecutor.VXExecutor({
+        device, nagaUrl: new URL("../../../build/glbridge/vx_naga.wasm", import.meta.url).href,
+    });
+    return { ...await vx.translate({ spirv, translations: new Map() }, 1), evidence: { path: vxPath, nonUniform } };
+}
+
+async function sampledImageArray({ device, readBytes, check }, nonUniform = false)
+{
+    const shader = nonUniform ? await nonUniformSampledImageShader(device, check) :
+        await translate({ device, check }, "sampled-image-array-dynamic");
     check(!shader.error, shader.error);
     const entry = shader.entries.find(entry => entry.name === "main");
     check(shader.wgsl.includes("switch") && shader.wgsl.includes("textureSampleLevel"),
@@ -203,7 +230,7 @@ async function sampledImageArray({ device, readBytes, check })
                 const pass = encoder.beginComputePass();
                 pass.setPipeline(compute);
                 pass.setBindGroup(0, bindings);
-                pass.dispatchWorkgroups(indices.length);
+                pass.dispatchWorkgroups(nonUniform ? 1 : indices.length);
                 pass.end();
                 device.queue.submit([encoder.finish()]);
                 const bytes = await readBytes(device, output, output.size);
@@ -570,6 +597,7 @@ async function vulkanMemoryModel(context)
 export const cases = {
     "shaders.spirv16-control": spirvControl,
     "shaders.sampled-image-array-dynamic": sampledImageArray,
+    "shaders.sampled-image-array-non-uniform": context => sampledImageArray(context, true),
     "shaders.int8-storage": context => narrowStorage(context, 8, "storage"),
     "shaders.int8-arithmetic": context => narrowStorage(context, 8, "arithmetic"),
     "shaders.int8-packed-prototype": context => narrowStorage(context, 8, "prototype"),
@@ -588,6 +616,7 @@ export const cases = {
     "shaders.buffer-device-address-table-prototype": addressTablePrototype,
     "shaders.vulkan-memory-model": vulkanMemoryModel,
     "shaders.vulkan-device-scope-serial": runSerialCompute,
+    "shaders.vulkan-memory-model-queue-family": runQueueFamily,
     "shaders.vulkan-device-scope-bounded-loop": runBoundedLoop,
     "shaders.vulkan-device-scope-control-barrier": runControlBarrier,
     "shaders.vulkan-device-scope-fragment-phased": runPhasedFragment,

@@ -14,12 +14,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use naga::{ArraySize, Binding, Block, Expression, Handle, Span, Statement, Type, TypeInner, VectorSize};
 
+pub mod clip_distance;
+
 /// A type a location can have (a scalar or vector of 32 bits)
 fn shareable(module: &naga::Module, ty: Handle<Type>) -> bool {
     match module.types[ty].inner {
         TypeInner::Scalar(s) | TypeInner::Vector { scalar: s, .. } => s.width == 4,
         _ => false,
     }
+}
+
+fn needs_flat_varying(module: &naga::Module, ty: Handle<Type>, binding: &Binding) -> bool {
+    matches!(module.types[ty].inner.scalar_kind(), Some(naga::ScalarKind::Sint | naga::ScalarKind::Uint)) &&
+        matches!(binding, Binding::Location { interpolation, .. } if *interpolation != Some(naga::Interpolation::Flat))
 }
 
 /// The vectors and scalars of a type, each with the indices that reach it
@@ -159,10 +166,10 @@ fn replace_uses(block: &mut Block, from: Handle<Expression>, to: Handle<Expressi
 }
 
 /// The entry points' inputs and outputs of those types, flattened
-pub fn flatten(module: &mut naga::Module) -> Result<(), String> {
+pub fn flatten(module: &mut naga::Module, wide_varyings: bool) -> Result<(), String> {
     for e in 0..module.entry_points.len() {
-        flatten_inputs(module, e)?;
-        flatten_outputs(module, e)?;
+        flatten_inputs(module, e, wide_varyings)?;
+        flatten_outputs(module, e, wide_varyings)?;
     }
     // the structs the entry points had (naga's WGSL writer writes every
     // struct, and WGSL refuses a location on a matrix or an array): their
@@ -185,13 +192,65 @@ pub fn flatten(module: &mut naga::Module) -> Result<(), String> {
     Ok(())
 }
 
-fn flatten_inputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
+// Used by the linker and by shader reflection. Zero represents an omitted qualifier.
+const INTERPOLATION: &[Option<naga::Interpolation>] = &[None, Some(naga::Interpolation::Perspective),
+    Some(naga::Interpolation::Linear), Some(naga::Interpolation::Flat)];
+const SAMPLING: &[Option<naga::Sampling>] = &[None, Some(naga::Sampling::Center), Some(naga::Sampling::Centroid),
+    Some(naga::Sampling::Sample), Some(naga::Sampling::First), Some(naga::Sampling::Either)];
+
+pub fn varyings(module: &naga::Module, ty: Handle<Type>, binding: &Option<Binding>, result: &mut Vec<[u32; 4]>) {
+    if let Some(Binding::Location { location, interpolation, sampling, .. }) = binding {
+        let width = match module.types[ty].inner {
+            TypeInner::Scalar(s) if s.width == 4 => 1,
+            TypeInner::Vector { size, scalar } if scalar.width == 4 => size as u32,
+            _ => return,
+        };
+        let i = INTERPOLATION.iter().position(|x| x == interpolation);
+        let s = SAMPLING.iter().position(|x| x == sampling);
+        if let (Some(i), Some(s)) = (i, s) { result.push([*location, width, i as u32, s as u32]); }
+    } else if let (TypeInner::Struct { members, .. }, None) = (&module.types[ty].inner, binding) {
+        for member in members { varyings(module, member.ty, &member.binding, result); }
+    }
+}
+
+/// In Vulkan the fragment input controls interpolation. WebGPU also checks
+/// that its producer declares matching qualifiers. Only the vertex entry
+/// point's interface changes; shader values and operations are untouched.
+pub fn link_vertex(module: &mut naga::Module, linked: &[u32]) {
+    if linked.is_empty() { return; }
+    let set = |binding: &mut Option<Binding>| {
+        let Some(Binding::Location { location, interpolation, sampling, .. }) = binding else { return false };
+        let Some(entry) = linked.chunks_exact(3).find(|entry| entry[0] == *location) else { return false };
+        let (Some(&mode), Some(&sample)) = (INTERPOLATION.get(entry[1] as usize), SAMPLING.get(entry[2] as usize))
+            else { return false };
+        if mode == *interpolation && sample == *sampling { return false; }
+        *interpolation = mode;
+        *sampling = sample;
+        true
+    };
+    for entry in &mut module.entry_points {
+        if entry.stage != naga::ShaderStage::Vertex { continue; }
+        let Some(result) = &mut entry.function.result else { continue };
+        set(&mut result.binding);
+        let mut ty = module.types[result.ty].clone();
+        if let TypeInner::Struct { members, .. } = &mut ty.inner {
+            let mut changed = false;
+            for member in members { changed |= set(&mut member.binding); }
+            if changed { module.types.replace(result.ty, ty); }
+        }
+    }
+}
+
+fn flatten_inputs(module: &mut naga::Module, e: usize, wide_varyings: bool) -> Result<(), String> {
     let count = module.entry_points[e].function.arguments.len();
     let fragment = module.entry_points[e].stage == naga::ShaderStage::Fragment;
     for a in 0..count {
         let argument = module.entry_points[e].function.arguments[a].clone();
         let Some(binding @ Binding::Location { .. }) = argument.binding.clone() else { continue };
-        if shareable(module, argument.ty) {
+        let widen = wide_varyings && fragment;
+        if shareable(module, argument.ty) && !(fragment && needs_flat_varying(module, argument.ty, &binding)) &&
+            (!widen || matches!(module.types[argument.ty].inner,
+            TypeInner::Vector { size: VectorSize::Quad, .. })) {
             continue;
         }
         let mut list = Vec::new();
@@ -204,13 +263,20 @@ fn flatten_inputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
         // the argument becomes the first leaf, the others are appended
         let mut leaf_arguments = Vec::new();
         for (k, (ty, _)) in list.iter().enumerate() {
+            let input_ty = if widen {
+                match module.types[*ty].inner {
+                    TypeInner::Scalar(scalar) | TypeInner::Vector { scalar, .. } if scalar.width == 4 =>
+                        module.types.insert(Type { name: None, inner: TypeInner::Vector { size: VectorSize::Quad, scalar } }, Span::UNDEFINED),
+                    _ => *ty,
+                }
+            } else { *ty };
             let index = if k == 0 {
-                f.arguments[a].ty = *ty;
+                f.arguments[a].ty = input_ty;
                 f.arguments[a].binding = Some(shifted(module, &binding, 0, *ty, fragment));
                 a
             }
             else {
-                f.arguments.push(naga::FunctionArgument { name: None, ty: *ty, binding: Some(shifted(module, &binding, k as u32, *ty, fragment)) });
+                f.arguments.push(naga::FunctionArgument { name: None, ty: input_ty, binding: Some(shifted(module, &binding, k as u32, *ty, fragment)) });
                 f.arguments.len() - 1
             };
             leaf_arguments.push(f.expressions.append(Expression::FunctionArgument(index as u32), Span::UNDEFINED));
@@ -219,6 +285,18 @@ fn flatten_inputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
             .filter(|(h, x)| matches!(x, Expression::FunctionArgument(i) if *i as usize == a) && !leaf_arguments.contains(h))
             .map(|(h, _)| h).collect();
         let first = f.expressions.len();
+        if widen {
+            for ((ty, _), value) in list.iter().zip(&mut leaf_arguments) {
+                let expr = match module.types[*ty].inner {
+                    TypeInner::Scalar(s) if s.width == 4 => Expression::AccessIndex { base: *value, index: 0 },
+                    TypeInner::Vector { size, scalar } if scalar.width == 4 && size != VectorSize::Quad =>
+                        Expression::Swizzle { size, vector: *value, pattern: [naga::SwizzleComponent::X,
+                            naga::SwizzleComponent::Y, naga::SwizzleComponent::Z, naga::SwizzleComponent::W] },
+                    _ => continue,
+                };
+                *value = f.expressions.append(expr, Span::UNDEFINED);
+            }
+        }
         let by_path = |path: &[u32]| list.iter().position(|(_, p)| p.as_slice() == path).map(|k| leaf_arguments[k]);
         let value = compose(module, f, argument.ty, &mut Vec::new(), &by_path);
         let value = match value {
@@ -250,7 +328,7 @@ fn flatten_inputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn flatten_outputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
+fn flatten_outputs(module: &mut naga::Module, e: usize, wide_varyings: bool) -> Result<(), String> {
     let Some(result) = module.entry_points[e].function.result.clone() else { return Ok(()) };
     // the members (or the one value) at a location of a type not shareable
     let members: Vec<naga::StructMember> = match module.types[result.ty].inner {
@@ -266,12 +344,14 @@ fn flatten_outputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
     // (a fragment output of fewer than 4 components: WebGPU wants as many as the target has, Vulkan leaves the rest undefined)
     let narrow = |module: &naga::Module, ty: Handle<Type>| -> Option<(naga::Scalar, u32)> {
         match module.types[ty].inner {
-            TypeInner::Scalar(s) if fragment => Some((s, 1)),
-            TypeInner::Vector { size, scalar } if fragment && (size as u32) < 4 => Some((scalar, size as u32)),
+            TypeInner::Scalar(s) if fragment || wide_varyings && s.width == 4 => Some((s, 1)),
+            TypeInner::Vector { size, scalar } if (fragment || wide_varyings && scalar.width == 4) && (size as u32) < 4 => Some((scalar, size as u32)),
             _ => None,
         }
     };
-    if !members.iter().any(|m| flatten_member(module, m) || matches!(m.binding, Some(Binding::Location { .. })) && narrow(module, m.ty).is_some()) {
+    if !members.iter().any(|m| flatten_member(module, m) || m.binding.as_ref().is_some_and(|binding|
+        matches!(binding, Binding::Location { .. }) && (narrow(module, m.ty).is_some() || !fragment &&
+            needs_flat_varying(module, m.ty, binding)))) {
         return Ok(());
     }
     // the new members: (member, leaf path, widened from) each
@@ -321,6 +401,33 @@ fn flatten_outputs(module: &mut naga::Module, e: usize) -> Result<(), String> {
     let f = &mut module.entry_points[e].function;
     f.result = Some(naga::FunctionResult { ty: new_ty, binding: None });
     rewrite_returns(&mut f.body, &mut f.expressions, &sources, single, new_ty);
+    Ok(())
+}
+
+/// Store the four components of one RGBA32Float output as R32Float targets.
+pub fn split_rgba32_output(module: &mut naga::Module) -> Result<(), String> {
+    let scalar = naga::Scalar { kind: naga::ScalarKind::Float, width: 4 };
+    let component = module.types.insert(Type { name: None, inner: TypeInner::Scalar(scalar) }, Span::UNDEFINED);
+    for index in 0..module.entry_points.len() {
+        if module.entry_points[index].stage != naga::ShaderStage::Fragment { continue; }
+        let result = module.entry_points[index].function.result.as_ref().ok_or("RGBA32 multisampling requires a color output")?;
+        let (single, ty, binding) = match &module.types[result.ty].inner {
+            TypeInner::Struct { members, .. } if members.len() == 1 => (false, members[0].ty, members[0].binding.clone()),
+            _ => (true, result.ty, result.binding.clone()),
+        };
+        let binding = binding.filter(|location| matches!(location, Binding::Location { location: 0, blend_src: None, .. }))
+            .ok_or("RGBA32 multisampling requires one fragment color output at location zero")?;
+        if module.types[ty].inner != (TypeInner::Vector { size: VectorSize::Quad, scalar }) {
+            return Err("RGBA32 multisampling requires a four-component f32 color output".into());
+        }
+        let members = (0..4).map(|channel| naga::StructMember { name: None, ty: component,
+            binding: Some(shifted(module, &binding, channel, component, false)), offset: channel * 4 }).collect();
+        let ty = module.types.insert(Type { name: None, inner: TypeInner::Struct { members, span: 16 } }, Span::UNDEFINED);
+        let sources: Vec<_> = (0..4).map(|channel| Source { member: 0, path: Vec::from([channel]), widen: None }).collect();
+        let f = &mut module.entry_points[index].function;
+        f.result = Some(naga::FunctionResult { ty, binding: None });
+        rewrite_returns(&mut f.body, &mut f.expressions, &sources, single, ty);
+    }
     Ok(())
 }
 

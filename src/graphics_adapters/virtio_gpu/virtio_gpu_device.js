@@ -387,7 +387,9 @@ export function VirtioGPU(machine, options)
     /** @type {Virgl} 3D, at the virgl level */
     this.virgl = LEVELS[this.level].three_d ? new Virgl(this, /** @type {!Object} */ (options.renderer), !!LEVELS[this.level].gl43) : null;
     /** @type {Venus} Vulkan, at level venus */
-    this.venus = LEVELS[this.level].venus ? new Venus(this, new VulkanModel({ host_visible_size: VENUS_MEMORY_SIZE, gpu: this })) : null;
+    this.venus = LEVELS[this.level].venus ? new Venus(this, new VulkanModel({
+        host_visible_size: VENUS_MEMORY_SIZE, gpu: this, guest_private_data: true,
+    })) : null;
     /** @type {!Array<!Object>} the kinds of context besides virgl's, each of
      * its capsets (CONTEXT_INIT): Venus (docs/plan/gfxstream-plan.md G1) */
     /** @type {Gfxstream} gfxstream's contexts, at level gfxstream */

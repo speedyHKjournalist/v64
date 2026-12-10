@@ -1,0 +1,79 @@
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpCapability VulkanMemoryModelDeviceScope
+OpExtension "SPV_KHR_vulkan_memory_model"
+OpMemoryModel Logical Vulkan
+OpEntryPoint GLCompute %main "main" %invocation
+OpExecutionMode %main LocalSize 16 1 1
+OpDecorate %invocation BuiltIn GlobalInvocationId
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+OpDecorate %unsigned_cells ArrayStride 4
+OpDecorate %signed_cells ArrayStride 4
+OpDecorate %records ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpMemberDecorate %block 2 Offset 260
+OpMemberDecorate %block 3 Offset 516
+%void = OpTypeVoid
+%entry = OpTypeFunction %void
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%i32 = OpTypeInt 32 1
+%id = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%queue_family = OpConstant %u32 5
+%size = OpConstant %u32 64
+%unsigned_initial = OpConstant %u32 32512
+%unsigned_replacement = OpConstant %u32 36864
+%signed_one = OpConstant %i32 1
+%signed_initial = OpConstant %i32 -4608
+%signed_replacement = OpConstant %i32 -12544
+%unsigned_cells = OpTypeArray %u32 %size
+%signed_cells = OpTypeArray %i32 %size
+%records = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %u32 %unsigned_cells %signed_cells %records
+%input = OpTypePointer Input %id
+%block_ptr = OpTypePointer StorageBuffer %block
+%unsigned_ptr = OpTypePointer StorageBuffer %u32
+%signed_ptr = OpTypePointer StorageBuffer %i32
+%invocation = OpVariable %input Input
+%data = OpVariable %block_ptr StorageBuffer
+%main = OpFunction %void None %entry
+%start = OpLabel
+%ids = OpLoad %id %invocation
+%index = OpCompositeExtract %u32 %ids 0
+%parity = OpBitwiseAnd %u32 %index %one
+%even = OpIEqual %bool %parity %zero
+%signed_index = OpBitcast %i32 %index
+%u_prior = OpIAdd %u32 %unsigned_initial %index
+%u_mismatch = OpIAdd %u32 %u_prior %one
+%u_compare = OpSelect %u32 %even %u_prior %u_mismatch
+%u_replacement = OpIAdd %u32 %unsigned_replacement %index
+%s_prior = OpISub %i32 %signed_initial %signed_index
+%s_mismatch = OpIAdd %i32 %s_prior %signed_one
+%s_compare = OpSelect %i32 %even %s_mismatch %s_prior
+%s_replacement = OpISub %i32 %signed_replacement %signed_index
+%u_slot = OpAccessChain %unsigned_ptr %data %one %index
+%s_slot = OpAccessChain %signed_ptr %data %two %index
+%u_return = OpAtomicCompareExchange %u32 %u_slot %one %zero %zero %u_replacement %u_compare
+%s_return = OpAtomicCompareExchange %i32 %s_slot %queue_family %zero %zero %s_replacement %s_compare
+%s_bits = OpBitcast %u32 %s_return
+%contest = OpAccessChain %unsigned_ptr %data %zero
+%candidate = OpIAdd %u32 %index %one
+%winner = OpAtomicCompareExchange %u32 %contest %one %zero %zero %candidate %zero
+%offset = OpIMul %u32 %index %three
+%next = OpIAdd %u32 %offset %one
+%last = OpIAdd %u32 %offset %two
+%out0 = OpAccessChain %unsigned_ptr %data %three %offset
+%out1 = OpAccessChain %unsigned_ptr %data %three %next
+%out2 = OpAccessChain %unsigned_ptr %data %three %last
+OpStore %out0 %u_return
+OpStore %out1 %s_bits
+OpStore %out2 %winner
+OpReturn
+OpFunctionEnd

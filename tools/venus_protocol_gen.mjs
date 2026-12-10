@@ -256,6 +256,23 @@ let serial = 0;
 const emitted_d = new Set(), wanted_d = [];
 const want_d = name => { if(!emitted_d.has(name)) { emitted_d.add(name); wanted_d.push(name); } };
 
+/** Fields where rounding the wire's uint64_t changes synchronization */
+function exact_u64(type, name, target)
+{
+    if(type === "VkFlags64") return /\.(?:\w*[sS]tageMask|\w+[aA]ccessMask)$/.test(target);
+    if(type !== "uint64_t") return false;
+    switch(name)
+    {
+        case "vn_encode_VkSemaphoreTypeCreateInfo_self": return target === "o.initialValue";
+        case "vn_encode_VkSemaphoreSignalInfo_self":
+        case "vn_encode_VkSemaphoreSubmitInfo_self": return target === "o.value";
+        case "vn_encode_VkSemaphoreWaitInfo_self": return target === "o.pValues";
+        case "vn_encode_VkTimelineSemaphoreSubmitInfo_self": return /^o\.p(?:Wait|Signal)SemaphoreValues$/.test(target);
+        case "vn_decode_vkGetSemaphoreCounterValue_reply": return target === "a.pValue";
+        default: return false;
+    }
+}
+
 /** The decoder of a struct, union or primitive type T read into `target` */
 function read_type(type, target, partial, extra_arg)
 {
@@ -353,8 +370,10 @@ function reads(body, self, counts, indent, name)
             {
                 const type = fn === "vn_encode_blob_array" ? "blob" : fn === "vn_encode_char_array" ? "char" : m[1];
                 const count = counts.get(s.args[2]) || js_expr(s.args[2], self);
-                const reader = type === "blob" ? "blob" : type === "char" ? "str" : primitive_array.get(type) + "s";
-                emit(js_value(s.args[1], self) + " = r." + reader + "(" + count + ");");
+                const target = js_value(s.args[1], self);
+                const reader = type === "blob" ? "blob" : type === "char" ? "str" :
+                    exact_u64(type, name, target) ? "u64_exacts" : primitive_array.get(type) + "s";
+                emit(target + " = r." + reader + "(" + count + ");");
                 continue;
             }
             // a ring's id (the transport commands' `uint64_t ring`): the
@@ -366,7 +385,8 @@ function reads(body, self, counts, indent, name)
             }
             const type = fn.slice("vn_encode_".length).replace(/_partial$/, "");
             const partial = fn.endsWith("_partial");
-            emit(read_type(type, js_value(s.args[1], self), partial));
+            const target = js_value(s.args[1], self);
+            emit(exact_u64(type, name, target) ? target + " = r.u64_exact();" : read_type(type, target, partial));
             continue;
         }
         if(s.k === "if")
@@ -851,7 +871,12 @@ function guest_reads(body, self, indent, name)
                 continue;
             }
             const type = fn.slice(10);
-            if(primitive.has(type)) { emit(js_value(s.args[1], self) + " = r." + primitive.get(type) + "();"); continue; }
+            if(primitive.has(type))
+            {
+                const target = js_value(s.args[1], self);
+                emit(target + " = r." + (exact_u64(type, name, target) ? "u64_exact" : primitive.get(type)) + "();");
+                continue;
+            }
             if(!functions.has(fn)) throw new Error("no " + fn);
             want_g(fn);
             emit(js_value(s.args[1], self) + " = " + guest_name(fn) + "(r);");
@@ -999,6 +1024,22 @@ tables.push("");
 tables.push("/** @const {!Object<number, !Array>} command type: [name, request decoder, reply encoder or null] */");
 tables.push("export const COMMANDS = {");
 for(const c of commands) tables.push("    " + c.type + ": [\"" + c.name + "\", d_" + c.name + ", " + (c.reply ? "e_" + c.name + "_reply" : "null") + "],");
+tables.push("};");
+
+// Device feature structs have only VkBool32 payloads. Derive their fields
+// from Mesa's device-create chain so validation also sees unsupported bits.
+const device_create_chain = functions.get("vn_encode_VkDeviceCreateInfo_pnext").body.join("\n");
+tables.push("", "/** VkDeviceCreateInfo feature payload fields by sType (VkPhysicalDeviceFeatures2 is nested). */");
+tables.push("export const DEVICE_FEATURE_FIELDS = {");
+for(const m of device_create_chain.matchAll(/case (VK_STRUCTURE_TYPE_\w+):[\s\S]*?vn_encode_(Vk\w+)_self\(/g))
+{
+    if(!/^VkPhysicalDevice\w+Features(?:[A-Z]+)?$/.test(m[2])) continue;
+    const encoder = functions.get("vn_encode_" + m[2] + "_self");
+    const fields = encoder.body.map(line => /^\s*vn_encode_VkBool32\(enc, &val->(\w+)\);$/.exec(line)?.[1])
+        .filter(field => field);
+    if(!fields.length) throw new Error("no feature fields in " + m[2]);
+    tables.push("    " + constant(m[1]) + ": " + JSON.stringify(fields) + ",");
+}
 tables.push("};");
 
 // The extensions the protocol knows: name -> [number, spec version]

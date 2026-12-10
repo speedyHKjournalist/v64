@@ -1,0 +1,7 @@
+dEQP-VK.synchronization.basic.timeline_semaphore.one_queue
+dEQP-VK.synchronization2.basic.event.device_set_reset
+dEQP-VK.synchronization2.basic.event.multi_secondary_command_buffer
+dEQP-VK.api.copy_and_blit.copy_commands2.buffer_to_buffer.partial
+dEQP-VK.api.copy_and_blit.copy_commands2.buffer_to_buffer.regions
+dEQP-VK.api.copy_and_blit.copy_commands2.buffer_to_buffer.unaligned_regions
+dEQP-VK.api.copy_and_blit.copy_commands2.buffer_to_buffer.whole

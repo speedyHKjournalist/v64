@@ -89,6 +89,7 @@ a = call("vkEnumerateDeviceExtensionProperties", { physicalDevice: physical, pLa
     pProperties: Array.from({ length: extension_count }, () => ({})) });
 assert.deepEqual([a.ret, a.pPropertyCount], [0, extension_count], "all of them: VK_SUCCESS");
 assert.ok(a.pProperties.some(p => p.extensionName === "VK_KHR_external_memory_fd"), "the host's external memory (the guest offers AHBs then)");
+assert.ok(a.pProperties.every(p => p.extensionName !== "VK_EXT_private_data"), "gfxstream uses its own guest Vulkan runtime");
 a = call("vkGetPhysicalDeviceProperties2", { physicalDevice: physical, pProperties: { sType: STYPE.PHYSICAL_DEVICE_PROPERTIES_2, pNext: null, properties: {} } });
 assert.equal(a.pProperties.properties.deviceName, "v86 WebGPU");
 a = call("vkGetPhysicalDeviceMemoryProperties", { physicalDevice: physical, pMemoryProperties: {} });

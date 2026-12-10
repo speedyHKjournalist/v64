@@ -17,11 +17,15 @@
 //!   capture (those of the primitives that fit), then each transform feedback
 //!   buffer's offset in bytes, and each vertex buffer slot's;
 //! - 961 + slot: vertex buffer `slot`'s memory (read-only storage, whole);
+//! - 969: a slice of the index buffer, used by vx_xfb_indexed when taking
+//!   primitive-expansion records. Its relative byte offset and index size
+//!   occupy the parameter padding, and first_vertex is the signed base;
 //! - 970 + buffer: transform feedback buffer `buffer` (read-write storage).
 //!
 //! Positions are as Vulkan's (the caller translates with the clip space
 //! kept), so that what is captured is what Vulkan's would be.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -335,7 +339,7 @@ fn location_scalars(module: &naga::Module, ty: Handle<naga::Type>, name: &str, l
 /// record a vertex as a geometry shader reads it (geometry.rs: the position
 /// at word 0, the point size at 4, location l at 8 + 4l)
 pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: [u32; 4], attributes: &[Attribute], slots: &[Slot], group: u32,
-    all: bool) -> Result<(String, [u32; 4]), String> {
+    all: bool, cull: bool) -> Result<(String, [u32; 4], String, Option<String>), String> {
     let entry = module.entry_points.iter().position(|e| e.stage == naga::ShaderStage::Vertex).ok_or("no vertex entry point")?;
     // the entry point's copy, an ordinary function
     let mut function = module.entry_points[entry].function.clone();
@@ -348,25 +352,38 @@ pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: 
     // the output struct's members; the copy's own struct of them, named, and
     // without bindings (an ordinary struct: gl_PointSize too, which WGSL's
     // entry points cannot have)
-    let (members, span) = match &module.types[result.ty].inner {
-        TypeInner::Struct { members, span } => (members.clone(), *span),
+    let (members, structure) = match &module.types[result.ty].inner {
+        TypeInner::Struct { members, span } => {
+            let members = members.clone();
+            let plain = members.iter().enumerate().map(|(i, m)| naga::StructMember {
+                // (not ending in a digit: naga's namer would add an underscore)
+                name: Some(format!("vx_o{}m", i)),
+                ty: m.ty,
+                binding: None,
+                offset: m.offset,
+            }).collect();
+            let plain = module.types.insert(naga::Type { name: Some(String::from("VxVertexOut")),
+                inner: TypeInner::Struct { members: plain, span: *span } }, naga::Span::UNDEFINED);
+            crate::retype(&mut function, result.ty, plain, None);
+            (members, true)
+        },
+        _ if all && result.binding.is_some() => {
+            function.result.as_mut().unwrap().binding = None;
+            (vec![naga::StructMember { name: None, ty: result.ty, binding: result.binding, offset: 0 }], false)
+        },
         _ => return Err(String::from("the vertex shader's output is not a struct")),
     };
-    let plain: Vec<naga::StructMember> = members.iter().enumerate().map(|(i, m)| naga::StructMember {
-        // (not ending in a digit: naga's namer would add an underscore)
-        name: Some(format!("vx_o{}m", i)),
-        ty: m.ty,
-        binding: None,
-        offset: m.offset,
-    }).collect();
-    let plain = module.types.insert(naga::Type { name: Some(String::from("VxVertexOut")), inner: TypeInner::Struct { members: plain, span } },
-        naga::Span::UNDEFINED);
-    crate::retype(&mut function, result.ty, plain, None);
+    // Vulkan allows the geometry stage to be the first stage that writes
+    // Position. WebGPU would reject this unused native vertex entry point.
+    let detached_entry = if all && !members.iter().any(|m| matches!(m.binding, Some(Binding::BuiltIn(BuiltIn::Position { .. })))) {
+        if module.entry_points.len() != 1 { return Err("geometry capture without Position requires one vertex entry point".into()); }
+        Some(module.entry_points.remove(entry).name)
+    } else { None };
     module.functions.append(function, naga::Span::UNDEFINED);
 
     let mut wgsl = String::new();
     wgsl.push_str("\nstruct VxXfbParams { first_vertex: u32, vertex_count: u32, first_instance: u32, instance_count: u32, first_capture: u32, \
-        limit: u32, pad1: u32, pad2: u32, offsets: vec4<u32>, vb: array<vec4<u32>, 2> }\n");
+        limit: u32, index_offset: u32, index_size: u32, offsets: vec4<u32>, vb: array<vec4<u32>, 2> }\n");
     wgsl.push_str(&format!("@group({}) @binding(960) var<uniform> vx_xfb_p: VxXfbParams;\n", group));
     let mut used_slots: Vec<u32> = attributes.iter().map(|a| a.slot).collect();
     used_slots.sort_unstable();
@@ -384,10 +401,22 @@ pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: 
     for &b in &used_buffers {
         wgsl.push_str(&format!("@group({}) @binding({}) var<storage, read_write> vx_xfb{}: array<u32>;\n", group, 970 + b, b));
     }
-    wgsl.push_str("@compute @workgroup_size(64) fn vx_xfb(@builtin(global_invocation_id) id: vec3<u32>) {\n\
+    wgsl.push_str("@compute @workgroup_size(64) fn vx_xfb(@builtin(global_invocation_id) id: vec3u) {\n\
         let n = id.x;\n\
         if (n >= vx_xfb_p.limit) { return; }\n\
         let vertex = vx_xfb_p.first_vertex + n % vx_xfb_p.vertex_count;\n\
+        vx_capture_vertex(n, vertex);\n}\n");
+    if all {
+        wgsl.push_str(&format!("@group({group}) @binding(969) var<storage, read> vx_indices: array<u32>;\n"));
+        wgsl.push_str("@compute @workgroup_size(64) fn vx_xfb_indexed(@builtin(global_invocation_id) id: vec3u) {\n\
+            let n = id.x;\n\
+            if (n >= vx_xfb_p.limit) { return; }\n\
+            let addr = vx_xfb_p.index_offset + (n % vx_xfb_p.vertex_count) * vx_xfb_p.index_size;\n\
+            let word = vx_indices[addr >> 2u];\n\
+            let index = select((word >> ((addr & 2u) * 8u)) & 65535u, word, vx_xfb_p.index_size == 4u);\n\
+            vx_capture_vertex(n, index + vx_xfb_p.first_vertex);\n}\n");
+    }
+    wgsl.push_str("fn vx_capture_vertex(n: u32, vertex: u32) {\n\
         let instance = vx_xfb_p.first_instance + n / vx_xfb_p.vertex_count;\n");
     let mut call = Vec::new();
     for (i, (binding, ty)) in arguments.iter().enumerate() {
@@ -425,8 +454,10 @@ pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: 
         // (each output's words: as geometry.rs reads them)
         let mut writes: Vec<(String, ScalarKind, u32)> = Vec::new();
         let mut last = 0u32;
+        let mut outputs = BTreeMap::new();
+        let mut cull_values = Vec::new();
         for (i, m) in members.iter().enumerate() {
-            let name = format!("o.vx_o{}m", i);
+            let name = if structure { format!("o.vx_o{}m", i) } else { String::from("o") };
             match m.binding {
                 Some(Binding::BuiltIn(BuiltIn::Position { .. })) => {
                     for k in 0..4 {
@@ -434,24 +465,51 @@ pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: 
                     }
                 },
                 Some(Binding::BuiltIn(BuiltIn::PointSize)) => writes.push((name, ScalarKind::Float, 4)),
+                Some(Binding::BuiltIn(BuiltIn::CullDistance)) if cull => {
+                    let TypeInner::Array { base, size: naga::ArraySize::Constant(n), .. } = module.types[m.ty].inner else {
+                        return Err("CullDistance requires an array".into());
+                    };
+                    if n.get() > 8 || module.types[base].inner != TypeInner::Scalar(naga::Scalar::F32) {
+                        return Err("CullDistance requires one to eight f32 outputs".into());
+                    }
+                    cull_values.extend((0..n.get()).map(|k| format!("{}[{}]", name, k)));
+                },
                 Some(Binding::Location { location, .. }) => {
                     let mut parts = Vec::new();
                     let used = location_scalars(module, m.ty, &name, location, &mut parts).ok_or("an output of a type not done")?;
                     last = last.max(location + used);
                     for (expr, kind, l, k) in parts {
                         writes.push((expr, kind, 8 + 4 * l + k));
+                        outputs.insert(l, (kind, k + 1));
                     }
                 },
                 _ => {},
             }
         }
-        let stride = 4 * (8 + 4 * last);
+        let first_cull = 8 + 4 * last;
+        let cull_count = cull_values.len() as u32;
+        let outputs: Vec<_> = outputs.iter().map(|(location, (kind, width))| {
+            let kind = match kind { ScalarKind::Sint => "i", ScalarKind::Uint => "u", _ => "f" };
+            format!("[{},\"{}\",{}]", location, kind, width)
+        }).collect();
+        let mut metadata = format!(",\"recordOutputs\":[{}]", outputs.join(","));
+        if cull {
+            if cull_values.is_empty() { return Err("a CullDistance shader has no cull distances".into()); }
+            // The copied function retains the values in ordinary data. The unused
+            // native entry point still supplies reflection but has no WGSL cull binding.
+            crate::drop_vertex_output(module, BuiltIn::CullDistance, "VxCullCaptureOutput");
+            for (i, expr) in cull_values.into_iter().enumerate() {
+                writes.push((expr, ScalarKind::Float, first_cull + i as u32));
+            }
+            metadata.push_str(&format!(",\"cull\":{{\"offset\":{},\"count\":{}}}", first_cull, cull_count));
+        }
+        let stride = 4 * (first_cull + cull_count);
         for (expr, kind, word) in writes {
             let value = if kind == ScalarKind::Uint { expr } else { format!("bitcast<u32>({})", expr) };
             wgsl.push_str(&format!("    vx_xfb0[vx_xfb_p.offsets[0] / 4u + at * {}u + {}u] = {};\n", stride / 4, word, value));
         }
         wgsl.push_str("}\n");
-        return Ok((wgsl, [stride, 0, 0, 0]));
+        return Ok((wgsl, [stride, 0, 0, 0], metadata, detached_entry));
     }
     for c in captures {
         let member = members.iter().position(|m| match (&m.binding, c.output) {
@@ -473,5 +531,5 @@ pub fn compute_shader(module: &mut naga::Module, captures: &[Capture], strides: 
     }
     wgsl.push_str("}\n");
     let _ = VectorSize::Bi;
-    Ok((wgsl, strides))
+    Ok((wgsl, strides, String::new(), None))
 }

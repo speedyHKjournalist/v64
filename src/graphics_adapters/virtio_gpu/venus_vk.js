@@ -4,6 +4,7 @@
 // draws and copies goes to the WebGPU executor (the renderer).
 
 import * as INFO from "./venus_device_info.js";
+import { DEVICE_FEATURE_FIELDS, EXTENSIONS } from "./venus_protocol.js";
 import { GXWriter, VX, VX_MAGIC } from "../renderer_protocol.js";
 import { RESOURCE_HANDLERS, lo, hi } from "./venus_vk_resources.js";
 import { COMMAND_HANDLERS, translate, command_state } from "./venus_vk_commands.js";
@@ -16,7 +17,7 @@ import { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_INCOMPLETE, VK_ERROR_OUT_OF_HO
     VK_ERROR_FEATURE_NOT_PRESENT, VK_ERROR_FORMAT_NOT_SUPPORTED, out_array } from "./venus_device_info.js";
 
 import { ADDRESS_EXTENSION } from "./venus_address.js";
-import { HOST_COPY_EXTENSION, HOST_COPY_FEATURES, HOST_COPY_PROPERTIES, HOST_COPY_PERFORMANCE,
+import { HOST_COPY_EXTENSION, HOST_COPY_PROPERTIES, HOST_COPY_PERFORMANCE,
     HOST_COPY_HANDLERS, host_copy_properties, handle_host_copy } from "./venus_vk_host_copy.js";
 
 const PAGE = 4096;
@@ -39,6 +40,39 @@ export function VulkanModel(options)
     this.experimental_descriptors = false;
     this.experimental_host_image_copy = !!options.experimental_host_image_copy;
     this.experimental_transfer_queue = false;
+    this.experimental_sync2 = !!options.experimental_sync2;
+    this.experimental_uniform_layout = !!options.experimental_uniform_layout;
+    this.experimental_dynamic_state = !!options.experimental_dynamic_state;
+    this.experimental_separate_depth_stencil = !!options.experimental_separate_depth_stencil;
+    this.experimental_multiview = !!options.experimental_multiview;
+    this.experimental_maintenance4 = !!options.experimental_maintenance4;
+    this.experimental_core12 = false;
+    this.experimental_core13 = false;
+    this.experimental_spirv14 = !!options.experimental_spirv14;
+    this.experimental_non_semantic_info = !!options.experimental_non_semantic_info;
+    this.experimental_null_descriptor = !!options.experimental_null_descriptor;
+    this.experimental_robust_images = !!options.experimental_robust_images;
+    this.experimental_geometry = false;
+    this.experimental_multi_viewport = false;
+    this.experimental_cull_distances = false;
+    this.experimental_clip_distances = false;
+    this.experimental_non_solid = false;
+    this.experimental_large_points = false;
+    this.experimental_precise_occlusion = false;
+    this.experimental_helper_query = false;
+    this.experimental_robust_buffers = false;
+    this.experimental_mirror_clamp = false;
+    this.experimental_depth_clamp = !!options.experimental_depth_clamp;
+    this.experimental_bc = !!options.experimental_bc;
+    this.experimental_bc_native = false;
+    this.experimental_sample_rate_shading = !!options.experimental_sample_rate_shading;
+    this.experimental_integer_dot = !!options.experimental_integer_dot;
+    this.experimental_subgroup_size_control = !!options.experimental_subgroup_size_control;
+    this.experimental_terminate_invocation = !!options.experimental_terminate_invocation;
+    this.experimental_pipeline_cache_control = !!options.experimental_pipeline_cache_control;
+    this.experimental_zero_workgroup = !!options.experimental_zero_workgroup;
+    this.guest_private_data = !!options.guest_private_data;
+    this.experimental_inline_uniform_block = !!options.experimental_inline_uniform_block;
     this.host_visible_size = options.host_visible_size || 0;
     this.gpu = options.gpu || null;
     this.stats = { unimplemented: {}, submissions: 0, batches: 0, readbacks: 0 };
@@ -161,7 +195,75 @@ function experimental_profile(vk)
 {
     return (vk.experimental_serial_compute ? 1 : 0) | (vk.experimental_address ? 2 : 0) |
         (vk.experimental_descriptors ? 4 : 0) | (vk.experimental_host_image_copy ? 8 : 0) |
-        (vk.experimental_transfer_queue ? 16 : 0);
+        (vk.experimental_transfer_queue ? 16 : 0) | (vk.experimental_sync2 ? 32 : 0) | (vk.experimental_mirror_clamp ? 64 : 0) |
+        (vk.experimental_dynamic_state ? 128 : 0) | (vk.experimental_uniform_layout ? 256 : 0) |
+        (vk.experimental_separate_depth_stencil ? 512 : 0) | (vk.experimental_multiview ? 1024 : 0) | (vk.experimental_zero_workgroup ? 8192 : 0) | (vk.experimental_pipeline_cache_control ? 16384 : 0) | (vk.experimental_terminate_invocation ? 65536 : 0) | (vk.experimental_subgroup_size_control ? 131072 : 0) | (vk.experimental_integer_dot ? 262144 : 0) | (vk.experimental_null_descriptor ? 524288 : 0) |
+        (vk.experimental_inline_uniform_block ? 4096 : 0) |
+        (vk.experimental_maintenance4 ? 32768 : 0) | (vk.experimental_depth_clamp ? 1048576 : 0) |
+        (vk.experimental_sample_rate_shading ? 2097152 : 0) | (vk.experimental_bc ? 4194304 : 0) |
+        (vk.experimental_spirv14 ? 8388608 : 0) | (vk.experimental_robust_images ? 16777216 : 0) |
+        (vk.experimental_geometry ? 33554432 : 0) | (vk.experimental_core12 ? 67108864 : 0) |
+        (vk.experimental_precise_occlusion ? 134217728 : 0) | (vk.experimental_cull_distances ? 268435456 : 0) |
+        (vk.experimental_non_semantic_info ? 536870912 : 0) | (vk.experimental_robust_buffers ? 1073741824 : 0) |
+        (vk.experimental_non_solid ? 0x80000000 : 0);
+}
+
+/** The isolated 1.2 conformance candidate used by the x64 guest runner. */
+VulkanModel.prototype.enable_core12_candidate = function()
+{
+    this.experimental_core12 = true;
+    this.experimental_uniform_layout = true;
+    this.experimental_separate_depth_stencil = true;
+    this.experimental_multiview = true;
+};
+
+/** Compose the isolated 1.3 paths for development testing on a single device. */
+VulkanModel.prototype.enable_core13_candidate = function()
+{
+    if(!this.guest_private_data) throw new Error("Vulkan 1.3 candidate requires the Venus private-data runtime");
+    this.enable_core12_candidate();
+    this.experimental_core13 = true;
+    this.experimental_non_semantic_info = true;
+    this.experimental_helper_query = true;
+    this.experimental_serial_compute = true;
+    this.experimental_address = true;
+    this.experimental_sync2 = true;
+    this.experimental_dynamic_state = true;
+    this.experimental_maintenance4 = true;
+    this.experimental_robust_images = true;
+    this.experimental_pipeline_cache_control = true;
+    this.experimental_terminate_invocation = true;
+    this.experimental_zero_workgroup = true;
+    this.experimental_subgroup_size_control = true;
+    this.experimental_integer_dot = true;
+    this.experimental_inline_uniform_block = true;
+};
+
+/** The DXVK 2.4 x86 development profile on the feature-checked WebGPU adapter. */
+VulkanModel.prototype.enable_dxvk_candidate = function()
+{
+    this.enable_core13_candidate();
+    this.experimental_null_descriptor = true;
+    this.experimental_robust_buffers = true;
+    this.experimental_mirror_clamp = true;
+    this.experimental_geometry = true;
+    this.experimental_cull_distances = true;
+    this.experimental_clip_distances = true;
+    this.experimental_non_solid = true;
+    this.experimental_large_points = true;
+    this.experimental_multi_viewport = true;
+    this.experimental_depth_clamp = true;
+    this.experimental_sample_rate_shading = true;
+    this.experimental_bc = true;
+    this.experimental_bc_native = true;
+    this.experimental_precise_occlusion = true;
+};
+
+function additional_experimental_profile(vk)
+{
+    return (vk.experimental_helper_query ? 1 : 0) | (vk.experimental_core13 ? 2 : 0) |
+        (vk.experimental_clip_distances ? 8 : 0) | (vk.experimental_multi_viewport ? 16 : 0) |
+        (vk.experimental_bc_native ? 32 : 0) | (vk.experimental_large_points ? 64 : 0);
 }
 
 /** @return {!Array} */
@@ -176,7 +278,11 @@ VulkanModel.prototype.get_state = function()
     this.saved = null;
     const state = [this.next_rid, this.host_allocated, this.device_allocated, created, contents, [...this.imports.values()]];
     const profile = experimental_profile(this);
-    if(profile) state.push(profile);
+    const additional_profile = additional_experimental_profile(this);
+    // Keep the original 32-bit profile mask in field seven. New experiments
+    // with additional bits use field eight, which older snapshots omit.
+    if(profile || additional_profile) state.push(profile);
+    if(additional_profile) state.push(additional_profile);
     return state;
 };
 
@@ -188,8 +294,13 @@ VulkanModel.prototype.get_state = function()
  */
 VulkanModel.prototype.set_state = function(state, contexts)
 {
-    const [next_rid, host_allocated, device_allocated, created, contents, imports, profile] = state;
-    if(profile && profile !== experimental_profile(this)) throw new Error("Venus snapshot requires the same experimental device profile");
+    const [next_rid, host_allocated, device_allocated, created, contents, imports, profile, additional_profile] = state;
+    // Older Venus snapshots tagged the private-data experiment. Mesa keeps the
+    // slots and their values in guest memory, so that tag needs no model state.
+    const legacy_private_data = this.guest_private_data ? 2048 : 0;
+    if((profile || additional_profile) && (profile & ~legacy_private_data) !== experimental_profile(this) ||
+        (additional_profile || 0) !== additional_experimental_profile(this))
+        throw new Error("Venus snapshot requires the same experimental device profile");
     this.next_rid = next_rid;
     this.host_allocated = host_allocated;
     this.device_allocated = device_allocated;
@@ -477,7 +588,7 @@ VulkanModel.prototype.submit = function(ctx, queue_id, submits, fence_id)
     const fence = fence_id ? ctx.objects.get(fence_id) : null;
     if(fence) { fence.signaled = false; fence.pending++; }
     const generation = fence ? fence.generation : 0;
-    if(queue.independent && submits.length > 1)
+    if(submits.length > 1)
     {
         // A later batch in the same call can wait for work made runnable
         // by an earlier batch. Put the fence on the final batch only.
@@ -523,7 +634,8 @@ VulkanModel.prototype.run_submission = function(queue, entry)
     if(queue.family === 1 && queue.independent) this.stats.transfer_queue_submissions = (this.stats.transfer_queue_submissions || 0) + 1;
     // the guest's writes through its mappings first
     this.gpu.upload_hostmem();
-    const state = { written: new Map(), after: [], queries: new Map() };
+    const state = { written: new Map(), after: [], queries: new Map(), inline_uniforms: new Map(),
+        precise_occlusion: !!ctx.objects.get(queue.device)?.precise_occlusion };
     const signals = [];
     for(const submit of entry.submits)
     {
@@ -546,23 +658,13 @@ VulkanModel.prototype.run_submission = function(queue, entry)
         {
             const semaphore = ctx.objects.get(id);
             if(!semaphore) continue;
-            if(semaphore.timeline) semaphore.submitted = Math.max(semaphore.submitted, value);
+            if(semaphore.timeline && value > semaphore.submitted) semaphore.submitted = value;
             signals.push([semaphore, value, semaphore.generation]);
         }
     }
-    const readbacks = this.stats.readbacks;
+    for(const rid of state.inline_uniforms.values()) this.vx.command(VX.DESTROY, [rid]);
     this.read_back(state.written);
     this.read_queries(state.queries);
-    if(queue.independent && this.stats.readbacks === readbacks)
-    {
-        // VX acknowledges submission once its pending maps have completed.
-        // Include a map after GPU-only work before publishing the fence or
-        // binary semaphore to another queue or to the host.
-        const rid = this.new_rid();
-        this.vx.command(VX.MEMORY_CREATE, [rid, 4, 0]);
-        this.read({ rid }, 0, 4, () => {});
-        this.vx.command(VX.DESTROY, [rid]);
-    }
     // (the resources Venus draws into: what the GPU has is newer than what
     // the device last copied, for the display and the guest's transfers)
     for(const [, resource_id] of this.imports.values())
@@ -579,7 +681,10 @@ VulkanModel.prototype.run_submission = function(queue, entry)
         // (not the signals a sync file took: their objects' generation moved on)
         for(const [semaphore, value, generation] of signals)
         {
-            if(semaphore.timeline) semaphore.value = Math.max(semaphore.value, value);
+            if(semaphore.timeline)
+            {
+                if(value > semaphore.value) semaphore.value = value;
+            }
             else if(semaphore.generation === generation) semaphore.signaled = true;
         }
         if(entry.fence && entry.fence.generation === entry.generation && !--entry.fence.pending) entry.fence.signaled = true;
@@ -590,19 +695,22 @@ VulkanModel.prototype.run_submission = function(queue, entry)
 /**
  * The results of the queries a submission touched, into their pools (before
  * its fence: the answers come before the batch's completion)
- * @param {!Map} queries pool -> Set of queries
+ * @param {!Map} queries pool -> query generations
  */
 VulkanModel.prototype.read_queries = function(queries)
 {
-    for(const [pool, set] of queries)
+    for(const [pool, generations] of queries)
     {
-        const list = [...set].sort((p, q) => p - q), first = list[0], count = list[list.length - 1] - first + 1;
+        const list = [...generations.keys()].filter(q => generations.get(q) === pool.generation[q]).sort((p, q) => p - q);
+        if(!list.length) continue;
+        const first = list[0], count = list[list.length - 1] - first + 1;
         // (values a query: two for transform feedback's)
         const values = pool.values || 1, bytes = 8 * values;
         this.read(pool.memory, first * bytes, count * bytes, data => {
             const view = data && data.length >= count * bytes ? new DataView(data.buffer, data.byteOffset, data.length) : null;
             for(const q of list)
             {
+                if(generations.get(q) !== pool.generation[q]) continue;
                 for(let k = 0; k < values && view; k++)
                 {
                     const at = (q - first) * bytes + 8 * k;
@@ -678,10 +786,52 @@ VulkanModel.prototype.timer = function(now)
 // The handlers
 
 const memory_model_extension = "VK_KHR_vulkan_memory_model";
-const host_copy_dependencies = ["VK_KHR_copy_commands2", "VK_KHR_format_feature_flags2"];
-function memory_model_struct(s)
+const sync2_extension = "VK_KHR_synchronization2";
+const uniform_layout_extension = "VK_KHR_uniform_buffer_standard_layout";
+const maintenance4_extension = "VK_KHR_maintenance4";
+
+function device_extensions(vk)
 {
-    return s.sType === INFO.STYPE.VULKAN_MEMORY_MODEL_FEATURES || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES;
+    const extensions = Object.assign(Object.create(null), INFO.DEVICE_EXTENSIONS);
+    // Mesa forwards the Vulkan 1.1 alias when Wine enables FD semaphore sharing.
+    extensions.VK_KHR_external_semaphore = EXTENSIONS.VK_KHR_external_semaphore[1];
+    if(vk.experimental_address) extensions[ADDRESS_EXTENSION] = EXTENSIONS[ADDRESS_EXTENSION][1];
+    if(vk.experimental_serial_compute) extensions[memory_model_extension] = EXTENSIONS[memory_model_extension][1];
+    if(vk.experimental_host_image_copy) extensions[HOST_COPY_EXTENSION] = EXTENSIONS[HOST_COPY_EXTENSION][1];
+    if(vk.experimental_sync2) extensions[sync2_extension] = EXTENSIONS[sync2_extension][1];
+    if(vk.experimental_separate_depth_stencil)
+        extensions.VK_KHR_separate_depth_stencil_layouts = EXTENSIONS.VK_KHR_separate_depth_stencil_layouts[1];
+    if(vk.experimental_uniform_layout) extensions[uniform_layout_extension] = EXTENSIONS[uniform_layout_extension][1];
+    if(vk.experimental_maintenance4) extensions[maintenance4_extension] = EXTENSIONS[maintenance4_extension][1];
+    if(vk.experimental_spirv14 || vk.experimental_core12)
+    {
+        extensions.VK_KHR_spirv_1_4 = EXTENSIONS.VK_KHR_spirv_1_4[1];
+        extensions.VK_KHR_shader_float_controls = EXTENSIONS.VK_KHR_shader_float_controls[1];
+    }
+    if(vk.experimental_non_semantic_info) extensions.VK_KHR_shader_non_semantic_info = EXTENSIONS.VK_KHR_shader_non_semantic_info[1];
+    if(vk.experimental_null_descriptor || vk.experimental_robust_buffers)
+        extensions.VK_EXT_robustness2 = EXTENSIONS.VK_EXT_robustness2[1];
+    if(vk.experimental_robust_buffers) extensions.VK_EXT_scalar_block_layout = EXTENSIONS.VK_EXT_scalar_block_layout[1];
+    if(vk.experimental_mirror_clamp) extensions.VK_KHR_sampler_mirror_clamp_to_edge = EXTENSIONS.VK_KHR_sampler_mirror_clamp_to_edge[1];
+    if(vk.experimental_robust_images) extensions.VK_EXT_image_robustness = EXTENSIONS.VK_EXT_image_robustness[1];
+    if(vk.experimental_integer_dot) extensions.VK_KHR_shader_integer_dot_product = EXTENSIONS.VK_KHR_shader_integer_dot_product[1];
+    if(vk.experimental_subgroup_size_control) extensions.VK_EXT_subgroup_size_control = EXTENSIONS.VK_EXT_subgroup_size_control[1];
+    if(vk.experimental_terminate_invocation) extensions.VK_KHR_shader_terminate_invocation = EXTENSIONS.VK_KHR_shader_terminate_invocation[1];
+    if(vk.experimental_helper_query)
+        extensions.VK_EXT_shader_demote_to_helper_invocation = EXTENSIONS.VK_EXT_shader_demote_to_helper_invocation[1];
+    if(vk.experimental_pipeline_cache_control) extensions.VK_EXT_pipeline_creation_cache_control = EXTENSIONS.VK_EXT_pipeline_creation_cache_control[1];
+    if(vk.experimental_zero_workgroup) extensions.VK_KHR_zero_initialize_workgroup_memory = EXTENSIONS.VK_KHR_zero_initialize_workgroup_memory[1];
+    if(vk.experimental_multiview) extensions.VK_KHR_multiview = EXTENSIONS.VK_KHR_multiview[1];
+    // Mesa Venus implements slots and private data in the guest's common Vulkan runtime.
+    if(vk.guest_private_data) extensions.VK_EXT_private_data = EXTENSIONS.VK_EXT_private_data[1];
+    if(vk.experimental_inline_uniform_block) extensions.VK_EXT_inline_uniform_block = EXTENSIONS.VK_EXT_inline_uniform_block[1];
+    if(vk.experimental_dynamic_state)
+    {
+        extensions.VK_EXT_extended_dynamic_state = EXTENSIONS.VK_EXT_extended_dynamic_state[1];
+        extensions.VK_EXT_extended_dynamic_state2 = EXTENSIONS.VK_EXT_extended_dynamic_state2[1];
+    }
+    if(vk.experimental_host_image_copy || vk.experimental_sync2) extensions.VK_KHR_copy_commands2 = EXTENSIONS.VK_KHR_copy_commands2[1];
+    return extensions;
 }
 
 function queue_families(vk)
@@ -707,57 +857,70 @@ const HANDLERS = {
             a.ret = VK_ERROR_INITIALIZATION_FAILED;
             return null;
         }
-        const extensions = info.ppEnabledExtensionNames || [];
+        const extensions = new Set(info.ppEnabledExtensionNames || []);
+        const available_extensions = device_extensions(vk);
         for(const name of extensions)
         {
-            if(name === ADDRESS_EXTENSION && vk.experimental_address) continue;
-            if(name === memory_model_extension && vk.experimental_serial_compute) continue;
-            if(vk.experimental_host_image_copy && (name === HOST_COPY_EXTENSION || host_copy_dependencies.includes(name))) continue;
-            if(!INFO.DEVICE_EXTENSIONS[name]) { a.ret = VK_ERROR_EXTENSION_NOT_PRESENT; return null; }
+            if(!available_extensions[name])
+            {
+                vk.debug?.("vkCreateDevice rejected extension " + name);
+                a.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
+                return null;
+            }
         }
-        // the features asked for: VkPhysicalDeviceFeatures (or its Features2), the others false
-        const supported = INFO.features();
+        const supported = INFO.features(vk);
         let asked = info.pEnabledFeatures;
-        let serial_compute = false, address = false, host_image_copy = false;
+        const enabled = {};
         for(let s = info.pNext; s; s = s.pNext)
         {
             if(s.sType === INFO.STYPE.PHYSICAL_DEVICE_FEATURES_2) asked = s.features;
-            if((s.sType === HOST_COPY_FEATURES || s.sType === INFO.STYPE.VULKAN_1_4_FEATURES) && s.hostImageCopy)
+            const fields = DEVICE_FEATURE_FIELDS[s.sType];
+            if(!fields) continue;
+            const values = INFO.chain_features(s.sType, vk);
+            for(const name of fields)
             {
-                if(!vk.experimental_host_image_copy || !extensions.includes(HOST_COPY_EXTENSION))
-                {
-                    a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
-                    return null;
-                }
-                host_image_copy = true;
+                if(!s[name]) continue;
+                if(!values[name]) { a.ret = VK_ERROR_FEATURE_NOT_PRESENT; return null; }
+                enabled[name] = true;
             }
-            if(s.sType === 1000257000 || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES)
-            {
-                if(s.bufferDeviceAddressCaptureReplay || s.bufferDeviceAddressMultiDevice ||
-                    s.bufferDeviceAddress && !(vk.experimental_address && extensions.includes(ADDRESS_EXTENSION)))
-                {
-                    a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
-                    return null;
-                }
-                address = !!s.bufferDeviceAddress;
-            }
-            if(!memory_model_struct(s)) continue;
-            if(s.vulkanMemoryModelAvailabilityVisibilityChains || s.vulkanMemoryModelDeviceScope && !s.vulkanMemoryModel ||
-                s.vulkanMemoryModel && !(vk.experimental_serial_compute && extensions.includes(memory_model_extension)))
-            {
-                a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
-                return null;
-            }
-            serial_compute = !!s.vulkanMemoryModel;
         }
         for(const name in asked || {})
         {
             if(asked[name] && !supported[name]) { a.ret = VK_ERROR_FEATURE_NOT_PRESENT; return null; }
         }
+        if(enabled.vulkanMemoryModelDeviceScope && !enabled.vulkanMemoryModel ||
+            enabled.vulkanMemoryModel && !vk.experimental_core12 && !extensions.has(memory_model_extension) ||
+            enabled.bufferDeviceAddress && !vk.experimental_core12 && !extensions.has(ADDRESS_EXTENSION) ||
+            enabled.hostImageCopy && !extensions.has(HOST_COPY_EXTENSION) ||
+            enabled.synchronization2 && !vk.experimental_core13 && !extensions.has(sync2_extension) ||
+            enabled.maintenance4 && !vk.experimental_core13 && !extensions.has(maintenance4_extension) ||
+            enabled.shaderDemoteToHelperInvocation && !vk.experimental_core13 && !extensions.has("VK_EXT_shader_demote_to_helper_invocation") ||
+            enabled.uniformBufferStandardLayout && !vk.experimental_core12 && !extensions.has(uniform_layout_extension))
+        {
+            a.ret = VK_ERROR_FEATURE_NOT_PRESENT;
+            return null;
+        }
         const device = { type: "device" };
-        if(serial_compute) device.experimental_serial_compute = true;
-        if(address) device.experimental_address = true;
-        if(host_image_copy) device.experimental_host_image_copy = true;
+        if(asked?.sampleRateShading) device.sample_rate_shading = true;
+        if(asked?.geometryShader) device.experimental_geometry = true;
+        if(asked?.multiViewport) device.experimental_multi_viewport = true;
+        if(asked?.shaderCullDistance) device.experimental_cull_distances = true;
+        if(asked?.fillModeNonSolid) device.experimental_non_solid = true;
+        if(vk.experimental_large_points) device.experimental_large_points = true;
+        if(asked?.occlusionQueryPrecise) device.precise_occlusion = true;
+        if(enabled.shaderDemoteToHelperInvocation) device.experimental_helper_query = true;
+        if(enabled.vulkanMemoryModel) device.experimental_serial_compute = true;
+        if(enabled.vulkanMemoryModelDeviceScope) device.memory_model_device_scope = true;
+        if(asked?.fragmentStoresAndAtomics) device.memory_model_fragment_atomics = true;
+        if(enabled.bufferDeviceAddress) device.experimental_address = true;
+        if(enabled.hostImageCopy) device.experimental_host_image_copy = true;
+        if(enabled.synchronization2) device.experimental_sync2 = true;
+        if(enabled.uniformBufferStandardLayout) device.experimental_uniform_layout = true;
+        if(enabled.multiview) device.experimental_multiview = true;
+        if(enabled.nullDescriptor) device.experimental_null_descriptor = true;
+        if(enabled.robustImageAccess) device.robust_images = true;
+        if(enabled.robustBufferAccess2) device.robust_buffers = true;
+        if(enabled.samplerMirrorClampToEdge || extensions.has("VK_KHR_sampler_mirror_clamp_to_edge")) device.mirror_clamp = true;
         if(queue_infos.some(q => q.queueFamilyIndex === 1)) device.independent_queues = true;
         ctx.objects.set(a.pDevice, device);
         a.ret = VK_SUCCESS;
@@ -798,7 +961,7 @@ const HANDLERS = {
 
     "vkEnumerateInstanceVersion": function(vk, ctx, a)
     {
-        a.pApiVersion = INFO.VK_API_VERSION;
+        a.pApiVersion = INFO.api_version(vk);
         a.ret = VK_SUCCESS;
     },
     "vkEnumerateInstanceExtensionProperties": function(vk, ctx, a)
@@ -852,11 +1015,12 @@ const HANDLERS = {
 
     "vkGetPhysicalDeviceProperties": function(vk, ctx, a)
     {
-        a.pProperties = INFO.properties(vk.experimental_descriptors);
+        a.pProperties = INFO.properties(vk.experimental_descriptors, vk.experimental_geometry, INFO.api_version(vk),
+            vk.experimental_cull_distances, vk.experimental_clip_distances, vk.experimental_multi_viewport, vk.experimental_large_points);
     },
     "vkGetPhysicalDeviceProperties2": function(vk, ctx, a)
     {
-        INFO.properties2(a.pProperties, vk.experimental_descriptors);
+        INFO.properties2(a.pProperties, vk);
         if(vk.experimental_host_image_copy)
         {
             for(let s = a.pProperties.pNext; s; s = s.pNext)
@@ -867,32 +1031,20 @@ const HANDLERS = {
     },
     "vkGetPhysicalDeviceFeatures": function(vk, ctx, a)
     {
-        a.pFeatures = INFO.features();
+        a.pFeatures = INFO.features(vk);
     },
     "vkGetPhysicalDeviceFeatures2": function(vk, ctx, a)
     {
-        INFO.features2(a.pFeatures);
-        for(let s = a.pFeatures.pNext; s; s = s.pNext)
-        {
-            if(s.sType === HOST_COPY_FEATURES || s.sType === INFO.STYPE.VULKAN_1_4_FEATURES) s.hostImageCopy = +vk.experimental_host_image_copy;
-            if(s.sType === 1000257000 || s.sType === INFO.STYPE.VULKAN_1_2_FEATURES) s.bufferDeviceAddress = +vk.experimental_address;
-            if(memory_model_struct(s)) Object.assign(s, {
-                vulkanMemoryModel: +vk.experimental_serial_compute,
-                vulkanMemoryModelDeviceScope: +vk.experimental_serial_compute,
-                vulkanMemoryModelAvailabilityVisibilityChains: 0,
-            });
-        }
+        INFO.features2(a.pFeatures, vk);
     },
     "vkEnumerateDeviceExtensionProperties": function(vk, ctx, a)
     {
         if(a.pLayerName) { a.ret = VK_ERROR_LAYER_NOT_PRESENT; return; }
-        const names = Object.keys(INFO.DEVICE_EXTENSIONS);
-        if(vk.experimental_serial_compute) names.push(memory_model_extension);
-        if(vk.experimental_host_image_copy) names.push(HOST_COPY_EXTENSION, ...host_copy_dependencies);
-        if(vk.experimental_address) names.push(ADDRESS_EXTENSION);
-        out_array(a, "pPropertyCount", "pProperties", names, (out, name) => {
-            out.extensionName = name;
-            out.specVersion = name === memory_model_extension ? 3 : INFO.DEVICE_EXTENSIONS[name] || 1;
+        const extensions = Object.entries(device_extensions(vk));
+        out_array(a, "pPropertyCount", "pProperties", extensions, (out, entry) => {
+            const pair = /** @type {!Array} */ (entry);
+            out.extensionName = pair[0];
+            out.specVersion = pair[1];
         });
     },
     "vkEnumerateDeviceLayerProperties": function(vk, ctx, a)
@@ -919,26 +1071,28 @@ const HANDLERS = {
     },
     "vkGetPhysicalDeviceFormatProperties": function(vk, ctx, a)
     {
-        a.pFormatProperties = INFO.format_properties(a.format);
+        a.pFormatProperties = INFO.format_properties(a.format, vk.experimental_bc, vk.experimental_bc_native);
     },
     "vkGetPhysicalDeviceFormatProperties2": function(vk, ctx, a)
     {
-        const props = INFO.format_properties(a.format);
+        const props = INFO.format_properties(a.format, vk.experimental_bc, vk.experimental_bc_native);
+        const optimal_features2 = INFO.format_image_features2(a.format, props.optimalTilingFeatures);
         a.pFormatProperties.formatProperties = props;
         for(let s = a.pFormatProperties.pNext; s; s = s.pNext)
         {
-            if(s.sType === INFO.STYPE.FORMAT_PROPERTIES_3 && vk.experimental_host_image_copy)
+            if(s.sType === INFO.STYPE.FORMAT_PROPERTIES_3)
             {
-                Object.assign(s, props);
-                if(INFO.host_copy_configuration(a.format, 1, 0, INFO.HOST_TRANSFER_USAGE, 0))
+                Object.assign(s, props, { optimalTilingFeatures: optimal_features2 });
+                if(vk.experimental_host_image_copy && INFO.host_copy_configuration(a.format, 1, 0, INFO.HOST_TRANSFER_USAGE, 0))
                 {
                     s.optimalTilingFeatures += INFO.HOST_TRANSFER_FORMAT_FEATURE;
                 }
             }
             if(s.sType !== INFO.STYPE.DRM_FORMAT_MODIFIER_PROPERTIES_LIST && s.sType !== INFO.STYPE.DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2) continue;
             // (the linear modifier, with optimal tiling's features)
-            const modifiers = props.optimalTilingFeatures ? [{ drmFormatModifier: INFO.DRM_FORMAT_MOD_LINEAR, drmFormatModifierPlaneCount: 1,
-                drmFormatModifierTilingFeatures: props.optimalTilingFeatures }] : [];
+            const modifiers = props.optimalTilingFeatures && !INFO.FORMATS[a.format]?.[4] ? [{ drmFormatModifier: INFO.DRM_FORMAT_MOD_LINEAR, drmFormatModifierPlaneCount: 1,
+                drmFormatModifierTilingFeatures: s.sType === INFO.STYPE.DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2 ?
+                    optimal_features2 : props.optimalTilingFeatures }] : [];
             if(s.pDrmFormatModifierProperties)
             {
                 s.drmFormatModifierCount = Math.min(s.drmFormatModifierCount, modifiers.length);
@@ -949,7 +1103,8 @@ const HANDLERS = {
     },
     "vkGetPhysicalDeviceImageFormatProperties": function(vk, ctx, a)
     {
-        const props = INFO.image_format_properties(a.format, a.type, a.tiling, a.usage, a.flags, vk.experimental_host_image_copy);
+        const props = INFO.image_format_properties(a.format, a.type, a.tiling, a.usage, a.flags, vk.experimental_host_image_copy,
+            vk.experimental_bc, vk.experimental_bc_native);
         a.pImageFormatProperties = props || {};
         a.ret = props ? VK_SUCCESS : VK_ERROR_FORMAT_NOT_SUPPORTED;
     },
@@ -970,7 +1125,8 @@ const HANDLERS = {
             return;
         }
         const host_copy = vk.experimental_host_image_copy && !handle_type;
-        const props = INFO.image_format_properties(info.format, info.type, info.tiling, info.usage, info.flags, host_copy);
+        const props = INFO.image_format_properties(info.format, info.type, info.tiling, info.usage, info.flags, host_copy,
+            vk.experimental_bc && !handle_type, vk.experimental_bc_native && !handle_type);
         a.pImageFormatProperties.imageFormatProperties = props || {};
         for(let s = a.pImageFormatProperties.pNext; s; s = s.pNext)
         {

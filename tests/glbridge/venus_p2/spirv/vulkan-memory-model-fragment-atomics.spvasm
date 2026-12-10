@@ -1,0 +1,104 @@
+; The Device variant changes %scope from 5 to 1 and adds the
+; VulkanMemoryModelDeviceScope capability. Both use Relaxed semantics.
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpExtension "SPV_KHR_vulkan_memory_model"
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %main "main" %coord %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %coord BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+OpDecorate %states ArrayStride 4
+OpDecorate %records ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpMemberDecorate %block 2 Offset 260
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%v4 = OpTypeVector %f32 4
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%four = OpConstant %u32 4
+%five = OpConstant %u32 5
+%six = OpConstant %u32 6
+%seven = OpConstant %u32 7
+%eight = OpConstant %u32 8
+%nine = OpConstant %u32 9
+%ten = OpConstant %u32 10
+%sixty_three = OpConstant %u32 63
+%sixty_four = OpConstant %u32 64
+%two_forty = OpConstant %u32 240
+%scope = OpConstant %u32 5
+%f_zero = OpConstant %f32 0
+%f_one = OpConstant %f32 1
+%normalize = OpConstant %f32 0.00392156862745
+%states = OpTypeArray %u32 %sixty_four
+%records = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %u32 %states %records
+%input_ptr = OpTypePointer Input %v4
+%output_ptr = OpTypePointer Output %v4
+%buffer_ptr = OpTypePointer StorageBuffer %block
+%word_ptr = OpTypePointer StorageBuffer %u32
+%coord = OpVariable %input_ptr Input
+%color = OpVariable %output_ptr Output
+%data = OpVariable %buffer_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%pos = OpLoad %v4 %coord
+%fx = OpCompositeExtract %f32 %pos 0
+%fy = OpCompositeExtract %f32 %pos 1
+%x = OpConvertFToU %u32 %fx
+%y = OpConvertFToU %u32 %fy
+%row = OpIMul %u32 %y %eight
+%pixel = OpIAdd %u32 %x %row
+%slot = OpAccessChain %word_ptr %data %one %pixel
+%counter = OpAccessChain %word_ptr %data %zero
+%ticket = OpAtomicIAdd %u32 %counter %scope %zero %one
+%prior = OpAtomicLoad %u32 %slot %scope %zero
+%staged = OpIAdd %u32 %prior %one
+OpAtomicStore %slot %scope %zero %staged
+%old_exchange = OpAtomicExchange %u32 %slot %scope %zero %two_forty
+%old_or = OpAtomicOr %u32 %slot %scope %zero %ten
+%old_and = OpAtomicAnd %u32 %slot %scope %zero %sixty_three
+%old_xor = OpAtomicXor %u32 %slot %scope %zero %nine
+%old_sub = OpAtomicISub %u32 %slot %scope %zero %three
+%final = OpAtomicLoad %u32 %slot %scope %zero
+%first = OpIMul %u32 %pixel %eight
+%a = OpIAdd %u32 %first %one
+%b = OpIAdd %u32 %first %two
+%c = OpIAdd %u32 %first %three
+%d = OpIAdd %u32 %first %four
+%e = OpIAdd %u32 %first %five
+%f = OpIAdd %u32 %first %six
+%g = OpIAdd %u32 %first %seven
+%out0 = OpAccessChain %word_ptr %data %two %first
+%out1 = OpAccessChain %word_ptr %data %two %a
+%out2 = OpAccessChain %word_ptr %data %two %b
+%out3 = OpAccessChain %word_ptr %data %two %c
+%out4 = OpAccessChain %word_ptr %data %two %d
+%out5 = OpAccessChain %word_ptr %data %two %e
+%out6 = OpAccessChain %word_ptr %data %two %f
+%out7 = OpAccessChain %word_ptr %data %two %g
+OpStore %out0 %ticket
+OpStore %out1 %prior
+OpStore %out2 %old_exchange
+OpStore %out3 %old_or
+OpStore %out4 %old_and
+OpStore %out5 %old_xor
+OpStore %out6 %old_sub
+OpStore %out7 %final
+%final_f = OpConvertUToF %f32 %final
+%prior_f = OpConvertUToF %f32 %prior
+%r = OpFMul %f32 %final_f %normalize
+%g_out = OpFMul %f32 %prior_f %normalize
+%color_out = OpCompositeConstruct %v4 %r %g_out %f_zero %f_one
+OpStore %color %color_out
+OpReturn
+OpFunctionEnd

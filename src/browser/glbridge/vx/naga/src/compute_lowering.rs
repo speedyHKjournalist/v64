@@ -233,13 +233,15 @@ impl<'a> Module<'a> {
                     .ok_or("input without a supported built-in")?;
                 Value::Input(ty, builtin)
             },
-            StorageClass::StorageBuffer if self.decoration(pointee, Decoration::Block).is_some() => {
+            StorageClass::StorageBuffer | StorageClass::Uniform if self.decoration(pointee, Decoration::Block).is_some() ||
+                class == StorageClass::Uniform && self.decoration(pointee, Decoration::BufferBlock).is_some() => {
                 let group = self.decoration(id, Decoration::DescriptorSet).ok_or("storage descriptor without set")?;
                 let binding = self.decoration(id, Decoration::Binding).ok_or("storage descriptor without binding")?;
                 if binding >= crate::SAMPLER_BINDING { return Err("storage binding exceeds supported range".into()); }
+                let storage = class == StorageClass::StorageBuffer || self.decoration(pointee, Decoration::BufferBlock).is_some();
                 self.resources.insert(id, Resource {
                     group, binding: crate::wgsl_binding(binding),
-                    writable: self.decoration(id, Decoration::NonWritable).is_none(),
+                    writable: storage && self.decoration(id, Decoration::NonWritable).is_none(),
                     readable: self.decoration(id, Decoration::NonReadable).is_none(),
                     read: false, written: false, packed: false,
                 });
@@ -294,7 +296,7 @@ impl<'a> Module<'a> {
                 (Decorate, [id, dec, rest @ ..]) => {
                     let key = match (D::from_u32(*dec), rest) {
                         (Some(key @ (D::DescriptorSet | D::Binding | D::ArrayStride | D::BuiltIn)), [v]) => (key, *v),
-                        (Some(key @ (D::Block | D::NonWritable | D::NonReadable)), []) => (key, 0),
+                        (Some(key @ (D::Block | D::BufferBlock | D::NonWritable | D::NonReadable)), []) => (key, 0),
                         _ => return Err(format!("decoration {dec}")),
                     };
                     module.decorations.insert((*id, key.0), key.1);
@@ -328,6 +330,15 @@ impl<'a> Module<'a> {
                     if op == ConstantNull { module.constants.insert(*id, 0); }
                     let literal = module.scalar(*ty)?.normalize(literal);
                     module.globals.insert(*id, Value::Data(*ty, literal));
+                    continue;
+                },
+                (ConstantComposite, [ty, id, rest @ ..]) => {
+                    let Type::Vector(element, count) = module.ty(*ty)? else { return Err("composite constant is not a vector".into()); };
+                    if rest.len() != count as usize { return Err("wrong vector constant size".into()); }
+                    let components = rest.iter().map(|part| module.globals.get(part).cloned()
+                        .ok_or("undefined vector component")?.expect_data(element)).collect::<Result<Vec<_>>>()?;
+                    let value = format!("{}({})", module.wgsl_type(*ty)?, components.join(", "));
+                    module.globals.insert(*id, Value::Data(*ty, value));
                     continue;
                 },
                 (Variable, [ty, id, class]) if module.pointer(*ty)?.0 as u32 == *class => {
@@ -383,7 +394,7 @@ impl Body<'_, '_> {
 
     fn byte_add(&mut self, place: &mut PlacedPointer, offset: String, alignment: u32) -> Result<()> {
         let next = self.fresh()?;
-        self.line(format_args!("let {next} = {} + {offset};", place.offset));
+        self.line(format_args!("let {next} = vx_offset_add({}, {offset});", place.offset));
         place.offset = next;
         place.alignment = place.alignment.min(alignment);
         Ok(())
@@ -410,7 +421,8 @@ impl Body<'_, '_> {
                     if !matches!(self.module.scalar(index_ty)?, Scalar::Int(32, _)) {
                         return Err("access chain index must be a 32-bit integer".into());
                     }
-                    (next, format!("bitcast<u32>({index_expr}) * {stride}u"), alignment(stride))
+                    if stride == 0 { return Err("zero access chain stride".into()); }
+                    (next, format!("vx_offset_mul(bitcast<u32>({index_expr}), {stride}u)"), alignment(stride))
                 },
                 _ => return Err("access chain indexes a scalar or unsupported type".into()),
             };
@@ -461,12 +473,12 @@ impl Body<'_, '_> {
                 for lane in 0..lanes {
                     let value = if lanes == 1 { store.to_owned() } else { format!("{store}[{lane}]") };
                     let offset = lane * bytes;
-                    self.line(format_args!("vx_store{root}({} + {offset}u, bitcast<u32>({value}), {}u);", place.offset, bytes * 8));
+                    self.line(format_args!("vx_store{root}(vx_offset_add({}, {offset}u), bitcast<u32>({value}), {}u);", place.offset, bytes * 8));
                 }
             } else if let Some(result) = &result {
                 let components = (0..lanes).map(|lane| {
                     let offset = lane * bytes;
-                    let load = format!("vx_load{root}({} + {offset}u, {}u)", place.offset, bytes * 8);
+                    let load = format!("vx_load{root}(vx_offset_add({}, {offset}u), {}u)", place.offset, bytes * 8);
                     scalar.normalize(format!("bitcast<{}>({load})", scalar.wgsl()))
                 }).collect::<Vec<_>>();
                 let expr = if lanes == 1 { components[0].clone() } else { format!("{wgsl}({})", components.join(", ")) };
@@ -778,6 +790,7 @@ fn emit_resource(wgsl: &mut String, id: Id, resource: &Resource) {
     if resource.read {
         let load = if resource.packed { format!("atomicLoad(&vx_b{id}[byte / 4u])") } else { format!("vx_b{id}[byte / 4u]") };
         writeln!(wgsl, "fn vx_load{id}(byte: u32, bits: u32) -> u32 {{
+            if (byte == 0xffffffffu || byte / 4u >= arrayLength(&vx_b{id})) {{ return 0u; }}
             let word = {load};
             if (bits == 32u) {{ return word; }}
             return (word >> ((byte % 4u) * 8u)) & ((1u << bits) - 1u);
@@ -785,7 +798,7 @@ fn emit_resource(wgsl: &mut String, id: Id, resource: &Resource) {
     }
     if resource.written && resource.packed {
         writeln!(wgsl, "fn vx_store{id}(byte: u32, value: u32, bits: u32) {{
-            if (byte / 4u >= arrayLength(&vx_b{id})) {{ return; }}
+            if (byte == 0xffffffffu || byte / 4u >= arrayLength(&vx_b{id})) {{ return; }}
             let word = &vx_b{id}[byte / 4u];
             if (bits == 32u) {{ atomicStore(word, value); return; }}
             let shift = (byte % 4u) * 8u;
@@ -799,7 +812,10 @@ fn emit_resource(wgsl: &mut String, id: Id, resource: &Resource) {
             }}
         }}").unwrap();
     } else if resource.written {
-        writeln!(wgsl, "fn vx_store{id}(byte: u32, value: u32, bits: u32) {{ vx_b{id}[byte / 4u] = value; }}").unwrap();
+        writeln!(wgsl, "fn vx_store{id}(byte: u32, value: u32, bits: u32) {{
+            if (byte == 0xffffffffu || byte / 4u >= arrayLength(&vx_b{id})) {{ return; }}
+            vx_b{id}[byte / 4u] = value;
+        }}").unwrap();
     }
 }
 
@@ -831,6 +847,18 @@ fn translate(words: &[u32], mapping: Option<&Mapping<'_>>) -> Result<String> {
         entries.push((name, [x, y, z], body.used));
     }
     let mut wgsl = if subgroup { "enable subgroups;\n".to_owned() } else { String::new() };
+    // Reserve u32::MAX for an invalid byte address. An overflowing access
+    // chain or vector lane must not wrap back into the bound descriptor.
+    if !all_used.is_empty() {
+        wgsl.push_str("
+fn vx_offset_add(base: u32, delta: u32) -> u32 {
+    return base + min(delta, 0xffffffffu - base);
+}
+fn vx_offset_mul(index: u32, stride: u32) -> u32 {
+    return select(index * stride, 0xffffffffu, index > 0xffffffffu / stride);
+}
+");
+    }
     if let Some(mapping) = mapping {
         let slots: BTreeMap<_, _> = mapping.slots.chunks_exact(3).map(|slot| (slot[0], (slot[1], slot[2]))).collect();
         let mut hosts = BTreeSet::new();

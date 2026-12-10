@@ -1,0 +1,60 @@
+; The runtime indexes step both directions by the 12-byte struct stride.
+OpCapability Shader
+OpCapability PhysicalStorageBufferAddresses
+OpExtension "SPV_KHR_physical_storage_buffer"
+OpMemoryModel PhysicalStorageBuffer64 GLSL450
+OpEntryPoint GLCompute %main "main" %id
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %id BuiltIn GlobalInvocationId
+OpDecorate %records ArrayStride 8
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 0 NonWritable
+OpMemberDecorate %triple 0 Offset 0
+OpMemberDecorate %triple 1 Offset 4
+OpMemberDecorate %triple 2 Offset 8
+OpDecorate %physical_triple ArrayStride 12
+OpDecorate %sources DescriptorSet 0
+OpDecorate %sources Binding 0
+OpDecorate %destinations DescriptorSet 1
+OpDecorate %destinations Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%i32 = OpTypeInt 32 1
+%v2 = OpTypeVector %u32 2
+%v3 = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%records = OpTypeRuntimeArray %v2
+%block = OpTypeStruct %records
+%triple = OpTypeStruct %u32 %u32 %u32
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_v2 = OpTypePointer StorageBuffer %v2
+%physical = OpTypePointer PhysicalStorageBuffer %u32
+%physical_triple = OpTypePointer PhysicalStorageBuffer %triple
+%ptr_input = OpTypePointer Input %v3
+%sources = OpVariable %ptr_block StorageBuffer
+%destinations = OpVariable %ptr_block StorageBuffer
+%id = OpVariable %ptr_input Input
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%gid = OpLoad %v3 %id
+%row = OpCompositeExtract %u32 %gid 0
+%source_ptr = OpAccessChain %ptr_v2 %sources %zero %row
+%destination_ptr = OpAccessChain %ptr_v2 %destinations %zero %row
+%source_bits = OpLoad %v2 %source_ptr
+%destination_bits = OpLoad %v2 %destination_ptr
+%source_base = OpBitcast %physical_triple %source_bits
+%destination_base = OpBitcast %physical_triple %destination_bits
+%step = OpIAdd %u32 %row %one
+%signed_step = OpBitcast %i32 %step
+%previous = OpSNegate %i32 %signed_step
+%source_element = OpPtrAccessChain %physical_triple %source_base %previous
+%destination_element = OpPtrAccessChain %physical_triple %destination_base %step
+%source = OpAccessChain %physical %source_element %two
+%destination = OpAccessChain %physical %destination_element %one
+OpCopyMemory %destination %source Aligned 4
+OpReturn
+OpFunctionEnd

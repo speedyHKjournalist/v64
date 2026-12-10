@@ -54,8 +54,8 @@ pub fn values(words: &[u32]) -> Vec<u32> {
                 constants.insert(w[2], (w[1], w[3]));
                 types.insert(w[2], w[1]);
             },
-            // (a result type and a result: function calls, loads, extracts, conversions, arithmetic, atomics, phis)
-            o if w.len() >= 3 && matches!(o, 57 | 61 | 81 | 109..=124 | 126..=200 | 227 | 229..=242 | 245) => {
+            // (a result type and a result: function parameters, calls, loads, extracts, conversions, arithmetic, atomics, phis)
+            o if w.len() >= 3 && matches!(o, 55 | 57 | 61 | 81 | 109..=124 | 126..=200 | 227 | 229..=242 | 245) => {
                 types.insert(w[2], w[1]);
             },
             _ => {},

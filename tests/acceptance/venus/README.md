@@ -170,3 +170,146 @@ runs on lavapipe in the same guest. The address scenario restores the VM before
 its last GPU submission. The transfer scenario checks independent queue-family
 progress and memory visibility. The host-copy scenario reports the measured
 padding difference. The selected P1 route uses the additional transfer family.
+
+## P2 Vulkan capability and application gate
+
+From the repository root, use the same Alpine image, WebGPU browser and pinned
+CTS package as P1. The APK cache used by `vktest` must contain the x86_64 musl
+and Vulkan loader packages. `GPU_APK_REPO` points to a prepared local cache.
+The DXVK test also needs the runtime tar described below.
+
+```sh
+make build/v86-virtio-gpu.js glbridge
+node tests/acceptance/venus/p2.mjs metal
+node tests/acceptance/venus/p2.mjs swiftshader
+node tests/acceptance/venus/p2.mjs metal cts-p2 cts-dynamic-state cts-multiview
+node tests/acceptance/venus/p2.mjs metal bc-textures cts-depth-clamp cts-null-descriptor
+node tests/acceptance/venus/p2.mjs metal cts-spirv-core12 cts-robust-images cts-geometry cts-precise-occlusion
+```
+
+Each scenario runs in a fresh VM. The gate checks explicit Vulkan 1.2 and
+1.3 requests, individual extension and semantic tests, and Return to Proxycon
+with the unmodified DXVK 2.4 x86 DLL. Each run saves `baseline.json`, its renderer
+identity and raw guest results under `build/venus-p2/review/`. The CTS runner
+checks the case list and binary digest, preserves the QPA, and allows skips
+only for the specific case and prerequisite named by the upstream test.
+Pipeline cache control preserves the CTS timing warnings as a separate
+status. Device tests check compile-required results and early-return handles.
+The `core-1.2`, `core-1.3`, and `proxycon-default` controls check the
+default Venus device. The acceptance matrix uses the isolated candidate and
+feature profiles. Recent runs and their raw artifact hashes are in the
+[P2 progress record](p2-progress.json).
+
+`core-1.2-candidate` exercises the experimental Vulkan 1.2 configuration with
+the guest test binary. `cts-spirv-core12` combines the same real 1.2 device
+creation check with upstream SPIR-V and subgroup cases in one Alpine boot.
+`cts-spirv-core13` checks the same path at Vulkan 1.3, requests the mandatory
+features in one core device creation call, and runs the original 1.6 cases.
+`cts-core13-semantics` runs cross-feature graphics and compute cases on that
+device profile. The Metal `proxycon` scenario composes the DXVK features and
+requires WebGPU clip distances, depth-clip control, native BC formats, sliced
+3D, unaligned compressed textures and texture component swizzle.
+`proxycon-core13` exercises the core-only candidate as a control.
+
+The `bc-textures` scenario checks BC1 RGBA, BC2 and BC3 in aligned 2D textures.
+The guest uploads four blocks, draws their colors and compares readback with
+lavapipe. The browser probe also checks partial mips, preserved transfer
+padding and compressed snapshot bytes. SwiftShader uses a WebGPU decode pass
+for sampled views in `bc-textures`. The Metal `cts-bc-native` scenario checks
+the explicit `textureCompressionBC` profile against original CTS cases for
+all 16 BC formats, unaligned mips and compressed-to-color blits.
+
+`cts-large-points` checks the isolated 1–64 pixel point path on both WebGPU
+backends. The original CTS cases cover clamping the point size, clipping the
+point's center, scissoring the square and fragment `PointCoord`. The browser
+test also verifies indexed point draws, a flipped viewport and polygon point
+mode. The scope uses one viewport and standalone `PointCoord` inputs.
+
+With the pinned CTS inputs, `GPU_VENUS_CTS_SUITE=geometry` selects a separate
+geometry profile. The VX executor runs the vertex and geometry stages as GPU
+compute and rasterizes their emitted records. The profile requires direct
+list draws, one viewport and attachments that can be loaded after the compute
+passes. Vulkan `geometryShader` is enabled only for this experiment.
+
+`GPU_VENUS_CTS_SUITE=multi-viewport` enables the guest experiment for direct
+geometry draws with one to sixteen static viewport and scissor pairs. Geometry
+writes `ViewportIndex` and the renderer draws the emitted triangles into the
+matching region. Each scissor must lie within its viewport and the scissors
+must be disjoint. All 16 upstream static scissor cases pass on Metal and
+SwiftShader, with 32 renderer readbacks per adapter. The default device
+continues to report one viewport.
+
+`GPU_VENUS_CTS_SUITE=cull-distances` selects the isolated `shaderCullDistance`
+profile. It covers vertex output on direct triangle draws without primitive
+restart. The browser probe compares preserved varyings and coverage with
+and without culling, including triangles with mixed signs and zero distances.
+
+`GPU_VENUS_CTS_SUITE=non-solid` selects the isolated `fillModeNonSolid`
+profile for single-sample direct triangle draws with one-pixel lines or
+points. Its GPU expansion clips triangles in homogeneous coordinates,
+preserves varying interpolation and applies static face culling before
+rendering the clipped boundary. The capture path accepts direct 16-bit and
+32-bit indexed draws with primitive restart disabled. Use
+`VKTEST_ONLY=non-solid-index` with the Vulkan guest runner to check index
+buffer offsets, first index and signed base vertex against rendered pixels.
+
+`GPU_VENUS_CTS_SUITE=bc-native` checks the full BC format set on a native
+WebGPU adapter with 3D BC, unaligned compressed textures, and component
+swizzles. It tests each format, unaligned mip levels, filtered blits, and
+copies between size-compatible compressed and uncompressed images.
+
+After inspecting a completed Venus run with the scene review tool, set
+`GPU_VENUS_DXVK_REVIEW_DIR` to that run's directory to include its verified
+result in the gate. The gate checks the backend and the digests of the
+benchmark result and the inspected frames before accepting the review.
+
+## 3DMark06 DXVK GT1
+
+The installed Alpine image supplies Wine 11 WoW64, DXVK 2.4 x32 and Weston.
+3DMark06 1.2.0 needs the x86 OpenAL runtime and Microsoft D3DX9 shader
+compiler from the XP test disk. Wine's builtin D3DX9 fails on the shader
+function modifiers used by Return to Proxycon. The guest checks the runtime
+and benchmark executable digests. Both disk images use in-memory writes, and
+the FAT partition is mounted read-only. The commands need `7zz`, `bsdtar`,
+`i686-w64-mingw32-gcc`, Python 3 and the Chrome renderer.
+
+```sh
+runtime=$(mktemp -d)
+7zz x -o"$runtime" ../retro-gaming-site/windowsxp/windowsxp_multidisk_C_4G.img \
+    WINDOWS/system32/OpenAL32.dll WINDOWS/system32/wrap_oal.dll WINDOWS/system32/d3dx9_28.dll
+bsdtar --format ustar --no-xattrs --no-mac-metadata -cf "$runtime/runtime.tar" \
+    -C "$runtime/WINDOWS/system32" OpenAL32.dll wrap_oal.dll d3dx9_28.dll
+GPU_ADAPTER=virtio_gpu GPU_LEVEL=venus GPU_SCENARIO=venus GPU_RENDERER=chrome \
+    GPU_SYSTEM_DISK=../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img \
+    GPU_VENUS_DXVK_CANDIDATE=1 \
+    GPU_VENUS_DXVK_DISK=../retro-gaming-site/game/3dmark06.img \
+    GPU_VENUS_DXVK_RUNTIME_TAR="$runtime/runtime.tar" GPU_OUT=build/venus-p2/dxvk \
+    node tests/x64/linux_gpu.mjs
+```
+
+The runner selects Return to Proxycon and saves the result through the
+original Advanced Edition UI at 1280×1024, with no antialiasing and Optimal
+filtering. It records the Wine loader trace, Weston log, DXVK device log,
+Chrome WebGPU device information and guest scanouts. It checks the original
+`.3dr` for successful Return to Proxycon completion and positive FPS. A
+successful Venus run is recorded as `needs-scene-review` until the captured
+images have been checked against the actual scene. Desktop and error dialog
+captures use `dxvk-startup.png` and `failure.png`.
+
+After inspecting at least two scene frames, record the images and the visible
+scene details in `scene-review.json`. The review command verifies each image
+against the capture, the benchmark result digest and the Venus run manifest.
+
+```sh
+node tests/acceptance/venus/dxvk_scene_review.mjs build/venus-p2/dxvk \
+    'Describe the visible Return to Proxycon geometry, textures and lighting' \
+    dxvk-frame-04.png dxvk-frame-08.png
+node tests/acceptance/venus/dxvk_scene_review.mjs --verify build/venus-p2/dxvk
+```
+
+For a software Vulkan control with the same guest, Wine, DLLs and benchmark
+settings, replace `GPU_VENUS_DXVK_CANDIDATE=1` with
+`GPU_VENUS_DXVK_ICD=lavapipe` and choose a separate `GPU_OUT`.
+The public key activates Advanced Edition. The bundled
+`Help/html/3dmarkusage.htm` documents `-gt1` as a Professional Edition switch.
+[UL legacy key](https://benchmarks.ul.com/legacy-benchmarks)

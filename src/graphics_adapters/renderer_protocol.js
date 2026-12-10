@@ -55,13 +55,13 @@ export const VX_MAGIC = 0x30315856;
  * of memory, named by (memory, offset) in each command.
  */
 export const VX = {
-    MEMORY_CREATE: 1,       // id, size (64)
+    MEMORY_CREATE: 1,       // id, size (64), optionally the initial words
     DESTROY: 2,             // id
     MEMORY_WRITE: 3,        // id, offset (64), length, then the bytes
     MEMORY_READ: 4,         // id, offset (64), length, request id: answered by a "read" message
     TEXTURE_CREATE: 5,      // id, VkFormat, VkImageType, width, height, depth, mips, layers, samples, VkImageUsageFlags, VkImageCreateFlags
     VIEW_CREATE: 6,         // id, texture, VkImageViewType, VkFormat, aspect, base mip, mips, base layer, layers, swizzle r g b a
-    SAMPLER_CREATE: 7,      // id, mag, min, mipmap, u, v, w, lod bias (f32), anisotropy (f32), compare, compare op, min lod (f32), max lod (f32)
+    SAMPLER_CREATE: 7,      // id, mag, min, mipmap, u, v, w, lod bias (f32), anisotropy (f32), compare, compare op, min lod (f32), max lod (f32), optional mirror clamp and border color
     BEGIN: 8,               // (a command buffer's commands follow, into one encoder)
     END: 9,                 // (submitted)
     COPY_BUFFER: 10,        // src, src offset (64), dst, dst offset (64), size (64)
@@ -76,6 +76,7 @@ export const VX = {
     SHADER_CREATE: 18,      // id, byte length, then the SPIR-V
     PIPELINE_CREATE: 19,    // id, then the pipeline's state as JSON (UTF-8)
     BEGIN_PASS: 20,         // then the pass as JSON: colors [{view, load, store, clear, resolve}], depth {...}, width, height
+                            // precise_occlusion (experimental renderer probe): use exact sample counts for this pass's occlusion pool
     END_PASS: 21,
     BIND_PIPELINE: 22,      // pipeline
     SET_BIND_GROUP: 23,     // group, count, then per descriptor: binding, element, VkDescriptorType, view or memory, sampler,
@@ -96,7 +97,7 @@ export const VX = {
     QUERY_POOL_CREATE: 37,  // id, VkQueryType, count (occlusion queries: a query set)
     BEGIN_QUERY: 38,        // pool, query (in a render pass begun with the pool as its occlusion queries)
     END_QUERY: 39,          // pool, query, memory: the result (u64) into the memory at query * 8 when the pass ends
-    COPY_QUERY_RESULTS: 40, // results memory, first, count, dst memory, dst offset (64), stride, VkQueryResultFlags
+    COPY_QUERY_RESULTS: 40, // results memory, first, count, dst memory, dst offset (64), stride, VkQueryResultFlags, values, optional availability bitmap
     TEXTURE_READ: 41,       // texture, aspect, mip, layer or slice, request id: answered with the image's texels, rows packed
     TEXTURE_WRITE: 42,      // texture, aspect, mip, layer or slice, length, then the texels (rows packed): a snapshot's contents
     TEXTURE_IMPORT: 43,     // texture, virtio-gpu resource id: the image becomes the texture of that resource's GX surface
@@ -112,6 +113,8 @@ export const VX = {
     SET_STENCIL_WRITE_MASK: 48, // faces, mask
     // the dynamic depth bias (VK_DYNAMIC_STATE_DEPTH_BIAS: GL's glPolygonOffset): a variant per bias
     SET_DEPTH_BIAS: 49,     // constant factor, clamp, slope factor (f32)
+    COMPUTE_BARRIER: 50,    // finish the active compute pass
+    SET_DYNAMIC_STATE: 51,  // VkDynamicState, its value or stencil face and operations
 };
 
 /** GLES batch header magic: "GE10" (the GLES host's, src/gles/, docs/plan/gles-proxy-plan.md) */

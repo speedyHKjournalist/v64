@@ -1,0 +1,46 @@
+; Assemble and validate with --target-env vulkan1.3 (SPIR-V 1.6).
+OpCapability Shader
+%semantics = OpExtInstImport "GLSL.std.450"
+%metadata = OpExtInstImport "NonSemantic.V86.Test.1"
+%metadata2 = OpExtInstImport "NonSemantic.V86.Test.2"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %data
+OpExecutionModeId %main LocalSizeId %lanes %one %one
+%file = OpString "spirv16-compute"
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %lanes SpecId 0
+OpDecorate %words ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%i32 = OpTypeInt 32 1
+%v3u = OpTypeVector %u32 3
+%input = OpTypePointer Input %v3u
+%words = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %words
+%buffer = OpTypePointer StorageBuffer %block
+%scalar = OpTypePointer StorageBuffer %u32
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%lanes = OpSpecConstant %u32 2
+%negative = OpConstant %i32 -21
+%gid = OpVariable %input Input
+%data = OpVariable %buffer StorageBuffer
+%annotation = OpExtInst %void %metadata 1 %file %data
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%global = OpLoad %v3u %gid
+%x = OpCompositeExtract %u32 %global 0
+%comment = OpExtInst %void %metadata2 4294967290 %x %annotation
+%positive_i = OpExtInst %i32 %semantics SAbs %negative
+%positive = OpBitcast %u32 %positive_i
+%value = OpIAdd %u32 %x %positive
+%ptr = OpAccessChain %scalar %data %zero %x
+OpNop
+OpStore %ptr %value
+OpReturn
+OpFunctionEnd

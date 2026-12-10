@@ -6,6 +6,7 @@
 //! variable's (a matrix's columns, an array's elements), with the
 //! variable's interpolation decorations; io.rs then splits them as it does
 //! any other output.
+//! Normalize explicit color index zero when there is no second blend source.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -22,6 +23,7 @@ const OP_MEMBER_DECORATE: u32 = 72;
 const STORAGE_OUTPUT: u32 = 3;
 const DECORATION_BUILTIN: u32 = 11;
 const DECORATION_LOCATION: u32 = 30;
+const DECORATION_INDEX: u32 = 32;
 /// what a member takes of its variable: NoPerspective, Flat, Centroid, Sample
 const INTERPOLATION: [u32; 4] = [13, 14, 16, 17];
 
@@ -32,7 +34,7 @@ fn instruction(op: u32, operands: &[u32]) -> Vec<u32> {
     out
 }
 
-/// The module with its struct outputs' members at locations of their own, or the words as they were
+/// Prepare SPIR-V output decorations for conversion to WGSL.
 pub fn lower(words: &[u32]) -> Vec<u32> {
     if words.len() < 5 {
         return words.to_vec();
@@ -48,6 +50,14 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         at += count;
     }
     let op = |w: &[u32]| w[0] & 0xFFFF;
+    let color_index = |w: &[u32]| match (op(w), &w[1..]) {
+        (OP_DECORATE, [_, DECORATION_INDEX, index]) | (OP_MEMBER_DECORATE, [_, _, DECORATION_INDEX, index]) => Some(*index),
+        _ => None,
+    };
+    let mut indices = instructions.iter().filter_map(|w| color_index(w)).peekable();
+    // Naga treats an explicit index as WGSL dual-source blending. Vulkan's
+    // ordinary color output may spell out its default index zero instead.
+    let implicit_color_index = indices.peek().is_some() && indices.all(|index| index == 0);
     let mut types: BTreeMap<u32, &[u32]> = BTreeMap::new();
     let mut constants: BTreeMap<u32, u32> = BTreeMap::new();
     let mut decorations: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
@@ -98,7 +108,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         }
         member_decorated.insert(ty, true);
     }
-    if added.is_empty() {
+    if added.is_empty() && !implicit_color_index {
         return words.to_vec();
     }
     // (the new decorations with the others: before the first type)
@@ -110,7 +120,9 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
                 out.extend_from_slice(d);
             }
         }
-        out.extend_from_slice(w);
+        if !implicit_color_index || color_index(w).is_none() {
+            out.extend_from_slice(w);
+        }
     }
     out
 }

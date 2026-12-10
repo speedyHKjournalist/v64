@@ -1,0 +1,1616 @@
+{
+  "stage": "P2",
+  "recorded": "2026-12-10",
+  "baseCommit": "065b005938d0",
+  "stagePassed": true,
+  "advertisedVenusApi": "1.1.0",
+  "ctsSource": "0d18b347943e5e843529a05c95220e27fe30c538",
+  "ctsBinarySha256": "951a733bb2cb731fe2257ab1c19af3ec3ac7b98215d88d0ea95852d12e8fba40",
+  "runs": {
+    "metal": {
+      "cts-sync2": {
+        "path": "build/venus-p2/cts-sync2-metal/baseline.json",
+        "sha256": "1c427a00c0ced689f20f1e8e26ea10095ed8c3747069c8878589d91ce070421b",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/cts-sync2-metal/p2-sync-copy.qpa",
+        "qpaSha256": "794d1f79c256624ecfb6ce8d296a63b58a1710f6714be249fadf06f9e0331ec4"
+      },
+      "cts-dynamic-state-final": {
+        "path": "build/venus-p2/cts-dynamic-state-final-metal/baseline.json",
+        "sha256": "68332491ec76474637b845237ae23e951bfc0680a2f40faee912376bf2e95b5e",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 16
+        },
+        "qpa": "build/venus-p2/cts-dynamic-state-final-metal/p2-dynamic-state.qpa",
+        "qpaSha256": "a53e8acc9fd2af9d59835513f061045d38fa7975c235a2d05b466e8fbbc49a60"
+      },
+      "cts-separate-pipeline": {
+        "path": "build/venus-p2/cts-separate-pipeline-metal/baseline.json",
+        "sha256": "c46e9b23c31d385162ad48ff9a57fb52b0d347db5f50d8d796d54006b5316b3c",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 12
+        },
+        "qpa": "build/venus-p2/cts-separate-pipeline-metal/p2-separate-depth-stencil.qpa",
+        "qpaSha256": "3df1577711403bb05bc557399657267ce547d1e2e0f15c0d312b0318c010930c"
+      },
+      "multiview-queries": {
+        "path": "build/venus-p2/multiview-queries-metal/baseline.json",
+        "sha256": "ef39c34a1deb75babaab7d53fc285b020974ddab109445a8bd32653c2e323a00",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 12
+        },
+        "qpa": "build/venus-p2/multiview-queries-metal/p2-multiview.qpa",
+        "qpaSha256": "01ea6cb11b783313ce37cd7b1b191071a8cb577c2c7835b5d1f0a8d3aee92290"
+      },
+      "contract-private": {
+        "path": "build/venus-p2/contract-private-metal/baseline.json",
+        "sha256": "c3d428b19d8dee6ddfa3e7eb823b5086a83ea2eccc15ef0388dfa1a17ae3db0f",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 42
+        },
+        "qpa": "build/venus-p2/contract-private-metal/p2-private-data.qpa",
+        "qpaSha256": "705b279228382b41d5a41da0fd6e1e182309ee4d5143aacd17d1632c488bf041"
+      },
+      "guest-separate-depth": {
+        "path": "build/venus-p2/guest-separate-depth-metal/baseline.json",
+        "sha256": "046bc0729471860cd1872d239ef2315670a12be62e0fc8a2e4e1d073b48f2b59",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "separate-depth-stencil"
+        ]
+      },
+      "guest-sync": {
+        "path": "build/venus-p2/guest-sync-metal/baseline.json",
+        "sha256": "98b2beb361a8d9c610870b170d10596fc0ccc247a6a32d0c1528c584f62c56d4",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "timeline",
+          "sync2"
+        ]
+      },
+      "capabilities": {
+        "path": "build/venus-p2/capabilities-metal/baseline.json",
+        "sha256": "3845e6ea8a225a57b15793c3b2dbe2902e18806d65ec7f6c1ff7541f239fbbdf",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "capabilities",
+          "host-query-reset"
+        ]
+      },
+      "subgroups": {
+        "path": "build/venus-p2/review/metal/cts-subgroups-Tw5Qri/baseline.json",
+        "sha256": "3c61f0acfd1676035d4a08e938990b1312e5bcecdddd1308ce0dd507d4ab7ab1",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 10
+        },
+        "qpa": "build/venus-p2/review/metal/cts-subgroups-Tw5Qri/p2-subgroups.qpa",
+        "qpaSha256": "cbca6866b04a7b2395076c277b233e3344fe1ce5779dc672a59cbad7fc3e58aa"
+      },
+      "cts-geometry": {
+        "path": "build/venus-p2/geometry-cts-final-metal/baseline.json",
+        "sha256": "03edd3ca75030b9c30a2c247a5120696fc33e4b4da1dc52e43782407b3ca2aa6",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/geometry-cts-final-metal/p2-geometry.qpa",
+        "qpaSha256": "771a17b1c5b38188ef2e6be21be847fec8efd9baa3680065c9c90c4a847d2de3"
+      },
+      "cts-cull-distances": {
+        "path": "build/venus-p2/cull-distance-cts-final-metal/baseline.json",
+        "sha256": "675f6a7e00279b1fbf3a3236d118d9cc6dba211ba371869e0a16c6e3fc0b660a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 1
+        },
+        "qpa": "build/venus-p2/cull-distance-cts-final-metal/p2-cull-distances.qpa",
+        "qpaSha256": "2ea02c3ff71751d31144af5c4b67486bb5717f314977952aaad22ec438537841"
+      },
+      "cts-non-solid": {
+        "path": "build/venus-p2/non-solid-cts-verified-metal/baseline.json",
+        "sha256": "ea83db5e805ce3241923c8f8254138de6ddbad4babb210741d8f9a86250e4066",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/non-solid-cts-verified-metal/p2-non-solid.qpa",
+        "qpaSha256": "6155b55b96bd35fe0067b3717f0c6c25ad858867787c4017ffa5802c5cb3f739"
+      },
+      "cts-large-points": {
+        "path": "build/venus-p2/review/metal/cts-large-points-nUqBFy/baseline.json",
+        "sha256": "b1a2971fbd97c4dfcc26c61edf4e4fc54001b6f45607295b60117486a5515477",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/metal/cts-large-points-nUqBFy/p2-large-points.qpa",
+        "qpaSha256": "5bae0853812f50c715ac1194d2338e8a0eb4d44563031f93b8053a0671667d0d",
+        "vxBatches": 13
+      },
+      "cts-scaled-vertex": {
+        "path": "build/venus-p2/review/metal/cts-scaled-vertex-ZEY2lS/baseline.json",
+        "sha256": "45b1b0c39f10472a1063ad162fd10d513251c9a8b8a0ea69be1802d8d10e2795",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/metal/cts-scaled-vertex-ZEY2lS/p2-scaled-vertex.qpa",
+        "qpaSha256": "6b0d38f3e525286a54e42613dc0e7d31b08c0bcb94d19395ebdcdd8224d46a44",
+        "vxBatches": 14
+      },
+      "guest-non-solid-index": {
+        "path": "build/venus-p2/guest-non-solid-index-metal/baseline.json",
+        "sha256": "d900ead0a735f7a2848ec9958066b76723a65a2ce8197f439d3828f5751cba7c",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "non-solid-index"
+        ]
+      },
+      "cts-bc-native": {
+        "path": "build/venus-p2/review/metal/cts-bc-native-b9nI0E/baseline.json",
+        "sha256": "a69f2460b24118859c8d5a16517a33071357df351cd022063d19339010c38e9a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 25
+        },
+        "qpa": "build/venus-p2/review/metal/cts-bc-native-b9nI0E/p2-bc-native.qpa",
+        "qpaSha256": "b7b192bf0475bac10ad9517f1a0854bfc0b7cc72fe195fa00030b496c0fc09d2",
+        "vxBatches": 84
+      },
+      "browser": {
+        "storage-buffer-bounds": {
+          "path": "build/venus-p2/review-storage-buffer-bounds-metal.log",
+          "sha256": "fb666f42fea308147afde35152c636f0edcb689ba5dd697fafe3739a45fcd821",
+          "mode": "emulated"
+        },
+        "null-buffer-bindings": {
+          "path": "build/venus-p2/review-null-buffer-bindings-metal.log",
+          "sha256": "0369b6a03a4177de0eee0ae253eacfd9f031e0fdb325befd4e7d6b8d682558c7",
+          "mode": "emulated"
+        },
+        "varying-prefix": {
+          "path": "build/venus-p2/review-varying-prefix-metal.log",
+          "sha256": "8b61c311024ef974b2987f560857f6aa857a3bf491d17d8c023111fd50f7a5be",
+          "mode": "emulated"
+        },
+        "uniform-standard-layout": {
+          "path": "build/venus-p2/review-uniform-standard-layout-metal.log",
+          "sha256": "661b24b153e452d67a76aee88bc8e08ae552a8a7cce123ef5bfc573b51ed3a00",
+          "mode": "native"
+        },
+        "singleton-broadcast": {
+          "path": "build/venus-p2/review-singleton-broadcast-metal.log",
+          "sha256": "92fefe25f1091b3285048f92057f2d65a634611f2b335ae879bcf7178f7e98b8",
+          "mode": "emulated"
+        },
+        "null-buffer-and-image-bindings": {
+          "path": "build/venus-p2/review-null-resources-metal.log",
+          "sha256": "ad2ae134905e6ce1a8772e9f0c92ef586ca76edd1fc641a8a387cd8507266c08",
+          "mode": "emulated"
+        },
+        "clipDistances": {
+          "path": "build/venus-p2/clip-fragment-metal.log",
+          "sha256": "ec18be9768e1183eb1af401626e09f3500a8ce0af558c19b93a3c6030ef5436e",
+          "mode": "emulated"
+        },
+        "geometry": {
+          "path": "build/venus-p2/geometry-metal.log",
+          "sha256": "4bc2260578dee699f633f6d778ab82476ace28fe86c3457d054c08c04f754c8c",
+          "mode": "emulated"
+        },
+        "cullDistances": {
+          "path": "build/venus-p2/cull-distances-strip-metal.log",
+          "sha256": "284ed7b66038a9bd1e28771e55965040c8abc754d97a41a3b7140da22fec6b04",
+          "mode": "emulated"
+        },
+        "nonSolid": {
+          "path": "build/venus-p2/non-solid-composed-metal.log",
+          "sha256": "365b367c2c95ecb059ba6cc54c2a468ec73e7333abf9e5b404e3872e389f2c63",
+          "mode": "emulated"
+        },
+        "largePoints": {
+          "path": "build/venus-p2/large-points-composed-metal.log",
+          "sha256": "80dc65976a39b2eae7704d0346bbbc6402f8e9c94571f6e179f748d78faaaa15",
+          "mode": "emulated"
+        },
+        "scaledVertex": {
+          "path": "build/venus-p2/scaled-vertex-metal.log",
+          "sha256": "deeb9c9bedec444861023b565d48eb0637b817f2cb26fc7fec699e10ee5a7269",
+          "mode": "emulated"
+        },
+        "helperQueryCompound": {
+          "path": "build/venus-p2/helper-query-compound-metal.log",
+          "sha256": "b4587e422c3acf9d82b85fb680b44d47ed56bb7c9eef9aac1fe9a5ca64c965af",
+          "mode": "emulated"
+        },
+        "blockCompression": {
+          "path": "build/venus-p2/review-integrated-metal.log",
+          "sha256": "604aa73788c08ba9d78844fc07ea223fb90a58d3e758b60d3aa0ac82ec7798b2",
+          "mode": "native"
+        },
+        "blockCompressionVolume": {
+          "path": "build/venus-p2/bc-native-size-compatible-metal.log",
+          "sha256": "3cfc34634be3b78dd23dff52fa4c5bc842ac24d9bd2f5b00ad1c707d8a6088a7",
+          "mode": "native"
+        },
+        "shortUniformRanges": {
+          "path": "build/venus-p2/review-uniform-range-metal.log",
+          "sha256": "5838b9f46867e7bc1b56a7c4dc36324ba0ec9e52fd02a8fbd9084fd8f75b962a",
+          "mode": "emulated"
+        },
+        "fragmentDemote": {
+          "path": "build/venus-p2/review-final-p2-metal.log",
+          "sha256": "ed09d2056c695d166be359253a8761f6c33f8b42c5d2b95984d552ef8f4c41c9",
+          "mode": "emulated"
+        },
+        "scalarUniform": {
+          "path": "build/venus-p2/review-integrated-metal.log",
+          "sha256": "604aa73788c08ba9d78844fc07ea223fb90a58d3e758b60d3aa0ac82ec7798b2",
+          "mode": "emulated"
+        },
+        "preciseOcclusion": {
+          "path": "build/venus-p2/review-integrated-metal.log",
+          "sha256": "604aa73788c08ba9d78844fc07ea223fb90a58d3e758b60d3aa0ac82ec7798b2",
+          "mode": "emulated"
+        }
+      },
+      "zeroWorkgroup": {
+        "path": "build/venus-p2/review/metal/cts-zero-workgroup-wrod7e/baseline.json",
+        "sha256": "c644a5104e62d82551c877619d0234100c6bbbf1204e06d5bf7a72fd5c179ff4",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "Pass": 7,
+          "NotSupported": 1
+        },
+        "qpa": {
+          "path": "build/venus-p2/review/metal/cts-zero-workgroup-wrod7e/p2-zero-workgroup.qpa",
+          "sha256": "efb50569133e2cb513d5e34dc6d96739a24f40c98e2a093d503096abec1390e9"
+        }
+      },
+      "browserRegressions": {
+        "path": "build/venus-p2/review-integrated-metal.log",
+        "sha256": "604aa73788c08ba9d78844fc07ea223fb90a58d3e758b60d3aa0ac82ec7798b2",
+        "passed": 11,
+        "cases": {
+          "p2.storage-buffer-bounds": "emulated",
+          "p2.packed-buffer-bounds": "emulated",
+          "p2.scalar-uniform": "emulated",
+          "p2.varying-prefix": "emulated",
+          "p2.null-buffer-bindings": "emulated",
+          "p2.uniform-standard-layout": "native",
+          "p2.singleton-broadcast": "emulated",
+          "p2.bc-textures": "native",
+          "p2.clip-distances": "emulated",
+          "p2.fragment-demote": "emulated",
+          "p2.precise-occlusion": "emulated"
+        }
+      },
+      "cts-integer-dot": {
+        "path": "build/venus-p2/review/metal/cts-integer-dot-OfFhDw/baseline.json",
+        "sha256": "3db8d6ca8f3c3db2431c9692f4fb7cbc53be1833ec0bd062afb5a43787366793",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 17
+        },
+        "qpa": "build/venus-p2/review/metal/cts-integer-dot-OfFhDw/p2-integer-dot.qpa",
+        "qpaSha256": "7ab4d9ddbc36b21d64427430a910ae05d90674ec4c3ec795690bf2f52704d3e4"
+      },
+      "coreVersionChecks": {
+        "1.2": {
+          "path": "build/venus-p2/review/metal/core-1.2-2b5ROL/baseline.json",
+          "sha256": "1d3c48cd71f73b3f3e42e573a3cc5b98f840530844854b459480b7a1de2095c9",
+          "status": "failed",
+          "hostExitCode": 1,
+          "referenceStatus": 0,
+          "venusApi": "1.1.0"
+        },
+        "1.3": {
+          "path": "build/venus-p2/review/metal/core-1.3-ai5wVB/baseline.json",
+          "sha256": "9f63041f4e29bec37cdc2b330cfafcc3287d109d121abcf19c50748123515a9c",
+          "hostExitCode": 1,
+          "status": "failed",
+          "referenceStatus": 0,
+          "venusApi": "1.1.0"
+        }
+      },
+      "cts-terminate-invocation": {
+        "path": "build/venus-p2/review/metal/cts-terminate-invocation-x1I6IJ/baseline.json",
+        "sha256": "2e5fb30f31f4c170c3818c1371c9625bd2a7f9f2a0b65c64a3420876e51ddd30",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/metal/cts-terminate-invocation-x1I6IJ/p2-terminate-invocation.qpa",
+        "qpaSha256": "52ff8be42d984390c4a80eec4476e488532a6dc750af5af89bbfd10d1121327d"
+      },
+      "cts-depth-clamp": {
+        "path": "build/venus-p2/review/metal/cts-depth-clamp-CbPFqa/baseline.json",
+        "sha256": "2ebf2b67de298d9d3b9714b36c09e71f53dbf000e9bff0c644ff7dac5f795f18",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/metal/cts-depth-clamp-CbPFqa/p2-depth-clamp.qpa",
+        "qpaSha256": "b992197cdb10b927a5cdd12eeea2f9248d5dbe50663b9ed33ed48bd9b1083585"
+      },
+      "cts-null-descriptor": {
+        "path": "build/venus-p2/review/metal/cts-null-descriptor-qJ7TmR/baseline.json",
+        "sha256": "d1d922ba7f0896612a84a02440a381fcb579e5fdbf41f738ece81f8a4ebed88c",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3,
+          "NotSupported": 3
+        },
+        "qpa": "build/venus-p2/review/metal/cts-null-descriptor-qJ7TmR/p2-null-descriptor.qpa",
+        "qpaSha256": "1188df9f6dcfd398bcf2283fd9cffafb8966aeeec490e743a3c0b824fae98c0d"
+      },
+      "cts-subgroup-size-control": {
+        "path": "build/venus-p2/review/metal/cts-subgroup-size-control-CjgVu7/baseline.json",
+        "sha256": "09d6de5861b61d369213a7c7e00670518ae1ef2223017a827772dc4162324158",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/metal/cts-subgroup-size-control-CjgVu7/p2-subgroup-size-control.qpa",
+        "qpaSha256": "76a30d00515c598c7e4d77df687e14216e81a0965dd87c9652f3f816a7b08870"
+      },
+      "cts-maintenance4": {
+        "path": "build/venus-p2/m4-current-metal/baseline.json",
+        "sha256": "78d5d875bd03d830e5bb1465c41f3e31b110292283a99d938a4a4da6a6bb7cb7",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 27
+        },
+        "qpa": "build/venus-p2/m4-current-metal/p2-maintenance4.qpa",
+        "qpaSha256": "939fff55068318a2af979e5e74faf2f3aed78865fec31e1beb5ee591df11d979"
+      },
+      "cts-maintenance4-image": {
+        "path": "build/venus-p2/m4-image-samples-metal/baseline.json",
+        "sha256": "18d2eae4ccffb69adaa75738308ae404a00abd3005fa21524702e4790e5c1c26",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 1
+        },
+        "qpa": "build/venus-p2/m4-image-samples-metal/p2-maintenance4-image.qpa",
+        "qpaSha256": "5346eec7e76fffb797b3870b851a3f53225901598664274de9d7287e3152d9ac"
+      },
+      "cts-queue-family": {
+        "path": "build/venus-p2/address-vmm-fallback-metal/baseline.json",
+        "sha256": "00e5891da3b2caf65627a624919c4e0c61a1ce736c422a6afd2f8d1fd1368674",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/address-vmm-fallback-metal/p2-memory-queue-family.qpa",
+        "qpaSha256": "82ba494776afb09e7e79a41ff8b628ef88a086708a6398eb48d4d2c0ac71f9a4"
+      },
+      "address-memory-model": {
+        "path": "build/venus-p2/address-memory-model-metal/baseline.json",
+        "sha256": "4abf6d810ff10dae2b3dbf9b8f92fd803e213eaa2c5fe11792b8e14de45fd70a",
+        "status": "passed",
+        "hostExitCode": 0,
+        "addressCopy": {
+          "guestExitCode": 0,
+          "descriptorSets": 2,
+          "allocations": 3,
+          "aliasOffset": 256,
+          "copiedWords": 4,
+          "verifiedWords": 384,
+          "rendererReadbacks": 7
+        },
+        "fragment": {
+          "verifiedWords": 384,
+          "verifiedPixels": 4,
+          "copyExitCode": 0,
+          "drawExitCode": 0,
+          "serialDispatches": 0,
+          "copyReadbacks": 7,
+          "drawReadbacks": 3
+        }
+      },
+      "guest-local-size-id": {
+        "path": "build/venus-p2/local-size-id-vk11-metal/baseline.json",
+        "sha256": "1c5127f2506854b8ad3a4e6075f78febd2895de1e521d8320ad73ba414604c0e",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "local-size-id"
+        ]
+      },
+      "cts-sample-rate-shading": {
+        "path": "build/venus-p2/sample-rate-shading-metal-fixed/baseline.json",
+        "sha256": "22beed66628d617ed2ba90d51e3ade21178aba567422838b4e234356ad2caa48",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/sample-rate-shading-metal-fixed/p2-sample-rate-shading.qpa",
+        "qpaSha256": "d939bfa40dddf9d3bfd30e26e0be848e2a3fb770790ef544d6c8a203237d9301"
+      },
+      "guest-sample-rate-coverage": {
+        "path": "build/venus-p2/sample-rate-mask-metal-fixed/baseline.json",
+        "sha256": "34de2fd63b5269ba907768f3ab33be73618ee57bfccbba5c9608edbabda3382d",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "blend-msaa",
+          "sample-rate-shading"
+        ]
+      },
+      "guest-bc-textures": {
+        "path": "build/venus-p2/review/metal/bc-textures-CH3bQE/baseline.json",
+        "sha256": "9bc4d3d8124c7e195369355263f937063ad58a773894d2948d3004401ebe3899",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "texture",
+          "bc-textures"
+        ]
+      },
+      "browserP1": {
+        "path": "build/venus-p2/review-dec10-p1-metal.log",
+        "sha256": "38c18a4d491dfb443614bdbbd466e12e458e16d3f79f0160b1a6e8dabb632137",
+        "passed": 45
+      },
+      "vxTransferRegressions": {
+        "path": "build/venus-p2/review-vx-fixed-desc-metal.log",
+        "sha256": "699e5f556924d6038c733ad60450ab49dbc9684d55e76b3f3a6c8ed96ba6547c",
+        "passed": 72
+      },
+      "cts-pipeline-cache-control": {
+        "path": "build/venus-p2/review/metal/cts-pipeline-cache-control-jYEsKE/baseline.json",
+        "sha256": "3ae4f3bce4e287295738bc801dd756d491392911c176eaacaccadd9a59a686ed",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "QualityWarning": 4,
+          "Pass": 2
+        },
+        "qpa": "build/venus-p2/review/metal/cts-pipeline-cache-control-jYEsKE/p2-pipeline-cache-control.qpa",
+        "qpaSha256": "21be1b4550b23aa013e4d30d4fba26500116cdad0ddab60a4b4e955fe77332df"
+      },
+      "cts-robust-images": {
+        "path": "build/venus-p2/review/metal/cts-robust-images-tzjwmk/baseline.json",
+        "sha256": "09edbd5f1e244057c9566b33b1ed87ad0385b3adb260a34c90249176e44dc213",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/review/metal/cts-robust-images-tzjwmk/p2-robust-images.qpa",
+        "qpaSha256": "e8b4ced59aa5c7141ed67924c26e1ccd2aec25e7b51e532100a7a2be7fecbb9c"
+      },
+      "browser-robust-atomic": {
+        "path": "build/venus-p2/robust-atomic-metal.log",
+        "sha256": "19f7d5243b18ff5b8f93a235bd1bb3589c12a9fd5f1e30715bca00cc85d6c0b9",
+        "passed": 1,
+        "cases": [
+          "p2.atomic-storage-buffer-bounds"
+        ]
+      },
+      "guest-address-struct-and-native-atomic": {
+        "path": "build/venus-p2/address-memory-model-struct-atomic-metal/baseline.json",
+        "sha256": "bbbc9c227d87f977874f9491fbb58549094b48b5011cf6e7e7dd35d9ec136971",
+        "status": "passed",
+        "hostExitCode": 0
+      },
+      "cts-device-scope-after-native-atomic": {
+        "path": "build/venus-p2/device-memory-model-cts-after-native-atomic-metal/baseline.json",
+        "sha256": "8de9c44a700284f0715b4c5016d0c5e016d0b55b492a5c70167cf6fcac86d40b",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/device-memory-model-cts-after-native-atomic-metal/device-scope.qpa",
+        "qpaSha256": "3a75447a8d89fb3d0005fce9bf7e006d73c214d4795e3c69bba618d55bc91363"
+      },
+      "cts-queue-family-after-native-atomic": {
+        "path": "build/venus-p2/queue-family-cts-after-native-atomic-metal/baseline.json",
+        "sha256": "dc494eae4943b1fb2dc81a57286cd5c182ab547f20d6cdeaa462a19f3c57e5ce",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/queue-family-cts-after-native-atomic-metal/p2-memory-queue-family.qpa",
+        "qpaSha256": "8a11bd85fc7c8f557127ec4af54c67b6f2869978f5440846d386c45db34571f6"
+      },
+      "cts-address-access-chain": {
+        "path": "build/venus-p2/address-access-chain-spirv14-metal/baseline.json",
+        "sha256": "53b2b196c650c7ec0f24140717bece39d4230ff87de10ec9dab620174e0a76a3",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "NotSupported": 1,
+          "Pass": 3
+        },
+        "qpa": "build/venus-p2/address-access-chain-spirv14-metal/p2-address-access-chain.qpa",
+        "qpaSha256": "42a52346cd437a6af9b11279c63a12e36dfbbc1bb8f2d31df2fbf3e0b91c50d0"
+      },
+      "cts-precise-occlusion": {
+        "path": "build/venus-p2/review/metal/cts-precise-occlusion-S2nFC7/baseline.json",
+        "sha256": "2ed72b7d7da20585d38a1aa41a81384baddccd82f586e723777338aa7a489be9",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/review/metal/cts-precise-occlusion-S2nFC7/p2-precise-occlusion.qpa",
+        "qpaSha256": "4487ab2b02c5d76b955d1f2de13be945a4e7f8a8cecd9ee78a3c0585910f6728"
+      },
+      "cts-vulkan12-candidate": {
+        "path": "build/venus-p2/review/metal/cts-spirv-core12-wmaazN/baseline.json",
+        "sha256": "b3846ebc6f99c90a88553f13b74c428a2a5adcaf5e1647b8f1f10a4fcae3b5ff",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 15
+        },
+        "qpa": "build/venus-p2/review/metal/cts-spirv-core12-wmaazN/p2-spirv-core12.qpa",
+        "qpaSha256": "f01b79bac88b6a044e62878b5736814002e3722e9ca2d9e4f110f89414ecc4f3",
+        "coreDevice": {
+          "apiVersion": "1.2.0",
+          "vktestStatus": 0,
+          "cases": [
+            "capabilities",
+            "host-query-reset",
+            "timeline",
+            "separate-depth-stencil"
+          ],
+          "passed": true
+        }
+      },
+      "guest-address-ssbo-alias": {
+        "path": "build/venus-p2/address-ssbo-alias-metal/baseline.json",
+        "sha256": "48c046ac69f4593f842ea03fb7a1c6296a85cb50a16ba06e070ee7baf31b6dd4",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "browserP2Current": {
+        "path": "build/venus-p2/review-p2-final-metal.log",
+        "sha256": "2659c750f6ecb20a9051b0a3b202d242107103c391f71f3a5b9aa3a0e651bdc3",
+        "passed": 19,
+        "cases": [
+          "p2.storage-buffer-bounds",
+          "p2.packed-buffer-bounds",
+          "p2.fixed-storage-buffer-bounds",
+          "p2.atomic-storage-buffer-bounds",
+          "p2.scalar-uniform",
+          "p2.varying-prefix",
+          "p2.null-buffer-bindings",
+          "p2.uniform-standard-layout",
+          "p2.singleton-broadcast",
+          "p2.bc-textures",
+          "p2.clip-distances",
+          "p2.geometry",
+          "p2.cull-distances",
+          "p2.non-solid",
+          "p2.fragment-demote",
+          "p2.precise-occlusion",
+          "p2.robust-images",
+          "p2.spirv16",
+          "p2.helper-query"
+        ]
+      },
+      "cts-non-semantic-info": {
+        "path": "build/venus-p2/non-semantic-info-metal/baseline.json",
+        "sha256": "61169ccab39dfd55e788953e924800f7882a93f56b0166892b1d05f9ca440f15",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 8
+        },
+        "qpa": "build/venus-p2/non-semantic-info-metal/p2-non-semantic-info.qpa",
+        "qpaSha256": "845ba1c8b7fe54fecbbcc5852d4766bdabcf294e31e04b200f832a0437bf171a"
+      },
+      "guest-fragment-memory-model": {
+        "path": "build/venus-p2/fragment-vulkan-memory-model-metal/baseline.json",
+        "sha256": "2ba0693b3c0770d3108e7d3a94abc709b810012476a184cd6f90423e095dc717",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "browser-precise-occlusion-segmented": {
+        "path": "build/venus-p2/precise-large-metal.log",
+        "sha256": "a1b32cad121843f4150860d36582765e33e19588900cdd63710a4f74d7571f51",
+        "passed": 1,
+        "samples1": 1200,
+        "samples4": 4800
+      },
+      "cts-mirror-clamp": {
+        "path": "build/venus-p2/review/metal/cts-mirror-clamp-0f9naK/baseline.json",
+        "sha256": "b645b8d8af46151398119f1cd5f05ae209116cb7e25201b87378d6c4e827190a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4,
+          "NotSupported": 1
+        },
+        "qpa": "build/venus-p2/review/metal/cts-mirror-clamp-0f9naK/p2-mirror-clamp.qpa",
+        "qpaSha256": "bf5eca86e6cca1777446188d50e553a5365ebf9799d8dcbdbfee814c4f4c9f36"
+      },
+      "guest-strong-cas": {
+        "path": "build/venus-p2/strong-cas-metal/baseline.json",
+        "sha256": "23db4979cb6743432a1a24880d199bbb0bda4945cc0b73b16f03748e9a4f0f3e",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "cts-robust-buffers": {
+        "path": "build/venus-p2/review/metal/cts-robust-buffers-5UpnIK/baseline.json",
+        "sha256": "5d4621a0e80d0c8cfeddac5b97e80c8714fa49bc7d0f98b73f8e72a1694f5af4",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 8
+        },
+        "qpa": "build/venus-p2/review/metal/cts-robust-buffers-5UpnIK/p2-robust-buffers.qpa",
+        "qpaSha256": "0fdd4bc70c7f7fde10add0358829f3f4c5410e7eb5f57e1afee43aac09900895"
+      },
+      "cts-vulkan13-candidate": {
+        "path": "build/venus-p2/review/metal/cts-spirv-core13-IAYUVr/baseline.json",
+        "sha256": "8dc08d2f9697ac090c5688f04146fd5910bd4286ca8f20272d01fcbae3b64f55",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3
+        },
+        "qpa": "build/venus-p2/review/metal/cts-spirv-core13-IAYUVr/p2-spirv-core13.qpa",
+        "qpaSha256": "32b9cdb3af7bac6230ced266784739b2f4a7cf40cb63465762431869b55d14a0",
+        "coreDevice": {
+          "apiVersion": "1.3.0",
+          "vktestStatus": 0,
+          "cases": [
+            "capabilities",
+            "host-query-reset",
+            "timeline",
+            "local-size-id",
+            "dynamic-rendering",
+            "sync2",
+            "separate-depth-stencil"
+          ],
+          "passed": true
+        }
+      },
+      "cts-helper-query": {
+        "path": "build/venus-p2/helper-query-evidence-metal/baseline.json",
+        "sha256": "da68fa106bc20dba1e160048880d66082e4758f133d08c17f87486b464f3284f",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3
+        },
+        "qpa": "build/venus-p2/helper-query-evidence-metal/p2-helper-query.qpa",
+        "qpaSha256": "ee96dc30deea2651e16c1a3982eb434804ff1cad10c7f058914ccf5689615ea0",
+        "helperQueryDraws": 64
+      },
+      "cts-clip-distances": {
+        "path": "build/venus-p2/review/metal/cts-clip-distances-TXgcE9/baseline.json",
+        "sha256": "72ad58c90a44240549b97a36f48685f6533ba658c875b575536865dad9768715",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/review/metal/cts-clip-distances-TXgcE9/p2-clip-distances.qpa",
+        "qpaSha256": "7915dc0f13250a130a208b3ce76dbe63610df79642bf39869b5ef15b6c90263f"
+      },
+      "cts-core13-semantics": {
+        "path": "build/venus-p2/review/metal/cts-core13-semantics-1AeQ82/baseline.json",
+        "sha256": "a6cf8c2df6f78d6d94047d52a1aef976e9858219526e45d3e1dc8a6b2fc12375",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/metal/cts-core13-semantics-1AeQ82/p2-core13-semantics.qpa",
+        "qpaSha256": "cbf3bbf38781a24df1df797b5d255a9acc22ccfcfccb9af005ef81ab75efba14",
+        "helperQueryDraws": 32,
+        "serialDispatches": 200
+      },
+      "cts-multi-viewport": {
+        "path": "build/venus-p2/multi-viewport-metal/baseline.json",
+        "sha256": "90171025f51322f19cf0786a275d9efb03e5202829b02e911a2b5046f1910ac4",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 16
+        },
+        "qpa": "build/venus-p2/multi-viewport-metal/p2-multi-viewport.qpa",
+        "qpaSha256": "39c34b83a498144cc007b630ea21d197afca5ded51497f83392397433b2d7170"
+      },
+      "browser-p2": {
+        "path": "build/venus-p2/review/p2-qualification-metal.log",
+        "sha256": "f962d787b777870361b54aba62e5e6f982c4160f64f5163e2bacdc297b5db96d",
+        "status": "PASS",
+        "cases": 24
+      },
+      "browser-vx": {
+        "path": "build/venus-p2/review/vx-qualification-metal.log",
+        "sha256": "699e5f556924d6038c733ad60450ab49dbc9684d55e76b3f3a6c8ed96ba6547c",
+        "status": "PASS"
+      }
+    },
+    "swiftshader": {
+      "cts-sync2": {
+        "path": "build/venus-p2/cts-sync2-swiftshader/baseline.json",
+        "sha256": "22356b6734a00416542ca694121a14e2bf93a79cf271b4a9cd8a100c6a0e6505",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/cts-sync2-swiftshader/p2-sync-copy.qpa",
+        "qpaSha256": "8046b1bcecc37d9c0081f7102f58c66eb4781f96bd1414156f3838ee6739cf14"
+      },
+      "cts-dynamic-state-final": {
+        "path": "build/venus-p2/cts-dynamic-state-final-swiftshader/baseline.json",
+        "sha256": "9a2094013fa69e51765e19b2601522dd5872aac3120305cb1f1595a9db34db4b",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 16
+        },
+        "qpa": "build/venus-p2/cts-dynamic-state-final-swiftshader/p2-dynamic-state.qpa",
+        "qpaSha256": "a40e9e3b8e58bee63b54b52d6455c78b38515df434a9ccfbeb758a6e2a98c980"
+      },
+      "cts-separate-pipeline": {
+        "path": "build/venus-p2/cts-separate-pipeline-swiftshader/baseline.json",
+        "sha256": "2dbd96afc44cc278fa0adcd76f9c9c0102d79fd5cbd6f818c56b4a065300123e",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 12
+        },
+        "qpa": "build/venus-p2/cts-separate-pipeline-swiftshader/p2-separate-depth-stencil.qpa",
+        "qpaSha256": "4672bd4b3da1eea251cfd5a7b3ab9722e2ac4667924a46454fdc332cfcaca6e5"
+      },
+      "multiview-queries": {
+        "path": "build/venus-p2/multiview-queries-swiftshader/baseline.json",
+        "sha256": "cf36ff4db692b4d11ce12199b514ce7a05ce3468980a4bf7da05302d0e70553d",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 12
+        },
+        "qpa": "build/venus-p2/multiview-queries-swiftshader/p2-multiview.qpa",
+        "qpaSha256": "683a238e6ad57428a81ab4f95342af5714bd5c34aa0f2d01cac004589b3f84d9"
+      },
+      "contract-private": {
+        "path": "build/venus-p2/contract-private-swiftshader/baseline.json",
+        "sha256": "d4b95f1c1d8f3ec2afc48ed3cdd0775148c5b8016ae9c86e493d9b9575f23236",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 42
+        },
+        "qpa": "build/venus-p2/contract-private-swiftshader/p2-private-data.qpa",
+        "qpaSha256": "33d8a8b8d68205d04d222ace7e6468b87c8caa773f37fc86d38b864b651c62be"
+      },
+      "guest-separate-depth": {
+        "path": "build/venus-p2/guest-separate-depth-swiftshader/baseline.json",
+        "sha256": "dbd9b596b17692b3c997da0fae0a4afbde64762ece69e4d1af62f4b90aec2e5a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "separate-depth-stencil"
+        ]
+      },
+      "guest-sync": {
+        "path": "build/venus-p2/guest-sync-swiftshader/baseline.json",
+        "sha256": "1a47a1fa83fbd466cdaea8162250a0e9acae4089a747a0d04caa6272c8146de1",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "timeline",
+          "sync2"
+        ]
+      },
+      "capabilities": {
+        "path": "build/venus-p2/capabilities-swiftshader/baseline.json",
+        "sha256": "648c08e029576ebbcdd003ea15c3a6f7536187c31227f672d4c49979c87c9d12",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "capabilities",
+          "host-query-reset"
+        ]
+      },
+      "subgroups": {
+        "path": "build/venus-p2/review/swiftshader/cts-subgroups-Z6rXAL/baseline.json",
+        "sha256": "dc921f172a52014ebfb681f063e07b706ff2db3699c5afb5de620c4be8d0498f",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 10
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-subgroups-Z6rXAL/p2-subgroups.qpa",
+        "qpaSha256": "026df768d1c5afaf9fcc3be04d754f2b7c16abdd2e839e8e420021d636b52d29"
+      },
+      "cts-geometry": {
+        "path": "build/venus-p2/geometry-cts-final-swiftshader/baseline.json",
+        "sha256": "90e018c3da2325ab87a14e9fc53999db52ba212571386dbcc0a117e777111c57",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/geometry-cts-final-swiftshader/p2-geometry.qpa",
+        "qpaSha256": "0670430b3539e1454a8ef496268f84b71ca71215f31d308aa51b1febdb35cc5c"
+      },
+      "cts-cull-distances": {
+        "path": "build/venus-p2/cull-distance-cts-final-swiftshader/baseline.json",
+        "sha256": "fcaae960e52feb3848985196a5fb5d5a3129f5ff0f86744728e63491b11387c5",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 1
+        },
+        "qpa": "build/venus-p2/cull-distance-cts-final-swiftshader/p2-cull-distances.qpa",
+        "qpaSha256": "29a6acaf547ec4ca9528329079db0d4c667e9e91763c65b2ccc251cdbe00893b"
+      },
+      "cts-non-solid": {
+        "path": "build/venus-p2/non-solid-cts-verified-swiftshader/baseline.json",
+        "sha256": "c802a07090300c883b1ba5a3dc5ddf13197da3135bc4ac6901fecf9852afe71c",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/non-solid-cts-verified-swiftshader/p2-non-solid.qpa",
+        "qpaSha256": "1daa3559957996e251056aa411a3eb4b0278014c051e24e1e3e0e9bd81ab69d5"
+      },
+      "cts-large-points": {
+        "path": "build/venus-p2/review/swiftshader/cts-large-points-PsXAqT/baseline.json",
+        "sha256": "53a50038d054944b7ec8ce9ae32186ced5d74fe472c8702db94a3186868a07e8",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-large-points-PsXAqT/p2-large-points.qpa",
+        "qpaSha256": "88da91f0c2178ecf40d74472cb431771b131c5e3cf58eba40a6cd87cf08ff564",
+        "vxBatches": 13
+      },
+      "guest-non-solid-index": {
+        "path": "build/venus-p2/guest-non-solid-index-swiftshader/baseline.json",
+        "sha256": "9f8ba1f898c068b0376bc99c7e5e7a373b1adbfd15e3f69f50da93b253117a07",
+        "hostExitCode": 0,
+        "status": "passed",
+        "cases": [
+          "non-solid-index"
+        ]
+      },
+      "cts-scaled-vertex": {
+        "path": "build/venus-p2/review/swiftshader/cts-scaled-vertex-8uf0C3/baseline.json",
+        "sha256": "97d2d867ad88abcbe72e5ad537eadbe297fc4ca19f7a0d0f3117ff04516293d3",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-scaled-vertex-8uf0C3/p2-scaled-vertex.qpa",
+        "qpaSha256": "5efbbe425f6e61d7e35c8db637739f50fe913538956314d189db12d26ee616f2",
+        "vxBatches": 14
+      },
+      "browser": {
+        "storage-buffer-bounds": {
+          "path": "build/venus-p2/review-storage-buffer-bounds-swiftshader.log",
+          "sha256": "4432ad230ae13c1e43e0773cd46c8e56c36ac8101f6e7f0b1d5e29d86245b0c7",
+          "mode": "emulated"
+        },
+        "null-buffer-bindings": {
+          "path": "build/venus-p2/review-null-buffer-bindings-swiftshader.log",
+          "sha256": "bf3ffc602147947cc2e9f3bb743b75f5f04e5baec90d63e0e9f5fc64d11949a9",
+          "mode": "emulated"
+        },
+        "varying-prefix": {
+          "path": "build/venus-p2/review-varying-prefix-swiftshader.log",
+          "sha256": "219ff02738a8df8a909b624dff49e160ae91f7b601b1eef16d5518f6add1ebb8",
+          "mode": "emulated"
+        },
+        "uniform-standard-layout": {
+          "path": "build/venus-p2/review-uniform-standard-layout-swiftshader.log",
+          "sha256": "9b92d0d2e58b92c24976b0a3a1767c4c28cdeaf9e9de4a90595a4116d57e917b",
+          "mode": "native"
+        },
+        "singleton-broadcast": {
+          "path": "build/venus-p2/review-singleton-broadcast-swiftshader.log",
+          "sha256": "73f0ea93b801bd647a4a349b9328550dc5e09f1ecc50d4f291794ef403dbdf20",
+          "mode": "emulated"
+        },
+        "null-buffer-and-image-bindings": {
+          "path": "build/venus-p2/review-null-resources-swiftshader.log",
+          "sha256": "dd316f9765e6b001203668772f72c85c4ada27d7244a5e7ed2f69a43ece3d0c5",
+          "mode": "emulated"
+        },
+        "clipDistances": {
+          "path": "build/venus-p2/clip-fragment-swiftshader.log",
+          "sha256": "2c63753678cdd880f0a7a12841c0bea71f1e0de1a8535ad6c5cc0c09260ce3b6",
+          "mode": "emulated"
+        },
+        "geometry": {
+          "path": "build/venus-p2/geometry-swiftshader.log",
+          "sha256": "e83a0fcf48fcef3b198046eda571a4e4460e5f8a49e10de4808540af6e00bbbc",
+          "mode": "emulated"
+        },
+        "cullDistances": {
+          "path": "build/venus-p2/cull-distances-strip-swiftshader.log",
+          "sha256": "d9aca3a924a0039ad0d48c35f83e16f8db2aa29a7a1b169daa311c0546235cc0",
+          "mode": "emulated"
+        },
+        "nonSolid": {
+          "path": "build/venus-p2/non-solid-composed-swiftshader.log",
+          "sha256": "8922d52ffe13ef71645f4896b40c693bb1747ed115df474be674ede708cb02e5",
+          "mode": "emulated"
+        },
+        "largePoints": {
+          "path": "build/venus-p2/large-points-composed-swiftshader.log",
+          "sha256": "ca7f53152410b6fa0efa8c34f18493861148d10d32f07ff4d212ad9fefe09fa9",
+          "mode": "emulated"
+        },
+        "scaledVertex": {
+          "path": "build/venus-p2/scaled-vertex-swiftshader.log",
+          "sha256": "b2ec64ca9c4e7f8601c11e234bfe101927d4eb566f7bcebc36f032904d63995b",
+          "mode": "emulated"
+        },
+        "helperQueryCompound": {
+          "path": "build/venus-p2/helper-query-compound-swiftshader.log",
+          "sha256": "89b73023874909b5189e8749c4c00719ea5881f816b021d2b4c76ecbed467102",
+          "mode": "emulated"
+        },
+        "blockCompression": {
+          "path": "build/venus-p2/review-integrated-swiftshader.log",
+          "sha256": "4e8521425c3b7b3586f201c33b07836cbbb34608cf5be3f8bd44444e62e452c1",
+          "mode": "emulated"
+        },
+        "shortUniformRanges": {
+          "path": "build/venus-p2/review-uniform-range-swiftshader.log",
+          "sha256": "2ea7e41d48b95e99946cde3d7e8e0a8a5d3403f31d8d3e12c69f521bed511213",
+          "mode": "emulated"
+        },
+        "fragmentDemote": {
+          "path": "build/venus-p2/review-final-p2-swiftshader.log",
+          "sha256": "579bf2cc61b09b956ce907ebb0f89dfd0cfae7a0b9e52c6fd9e74bbc4b7010f4",
+          "mode": "emulated"
+        },
+        "scalarUniform": {
+          "path": "build/venus-p2/review-integrated-swiftshader.log",
+          "sha256": "4e8521425c3b7b3586f201c33b07836cbbb34608cf5be3f8bd44444e62e452c1",
+          "mode": "emulated"
+        },
+        "preciseOcclusion": {
+          "path": "build/venus-p2/review-integrated-swiftshader.log",
+          "sha256": "4e8521425c3b7b3586f201c33b07836cbbb34608cf5be3f8bd44444e62e452c1",
+          "mode": "emulated"
+        }
+      },
+      "zeroWorkgroup": {
+        "path": "build/venus-p2/review/swiftshader/cts-zero-workgroup-fIfsDT/baseline.json",
+        "sha256": "d766269885d518d507cd9be0bbbf4131a9a0e7db8dbe21db319cf8bea70a1729",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "Pass": 7,
+          "NotSupported": 1
+        },
+        "qpa": {
+          "path": "build/venus-p2/review/swiftshader/cts-zero-workgroup-fIfsDT/p2-zero-workgroup.qpa",
+          "sha256": "6c30b1515fbd2a4adf3d36172ed7125c1b2c8d63491080229d0f78d11cb2edd7"
+        }
+      },
+      "browserRegressions": {
+        "path": "build/venus-p2/review-integrated-swiftshader.log",
+        "sha256": "4e8521425c3b7b3586f201c33b07836cbbb34608cf5be3f8bd44444e62e452c1",
+        "passed": 11,
+        "cases": {
+          "p2.storage-buffer-bounds": "emulated",
+          "p2.packed-buffer-bounds": "emulated",
+          "p2.scalar-uniform": "emulated",
+          "p2.varying-prefix": "emulated",
+          "p2.null-buffer-bindings": "emulated",
+          "p2.uniform-standard-layout": "native",
+          "p2.singleton-broadcast": "emulated",
+          "p2.bc-textures": "emulated",
+          "p2.clip-distances": "emulated",
+          "p2.fragment-demote": "emulated",
+          "p2.precise-occlusion": "emulated"
+        }
+      },
+      "cts-terminate-invocation": {
+        "path": "build/venus-p2/review/swiftshader/cts-terminate-invocation-rjUl46/baseline.json",
+        "sha256": "74bd85c9bf4fbc82c2a97a76d6a9dbcd42e618cbc433b110c1194a3b591ddce7",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-terminate-invocation-rjUl46/p2-terminate-invocation.qpa",
+        "qpaSha256": "09e126c1d5669575703e3bb6bd1e7b010321556cf5ed1cd0fe814e2653e7cba3"
+      },
+      "cts-integer-dot": {
+        "path": "build/venus-p2/review/swiftshader/cts-integer-dot-u30j3G/baseline.json",
+        "sha256": "4b12c425e1f183766564e4aed3252f19626657a89edffbdbb22a11cf93975a2e",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 17
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-integer-dot-u30j3G/p2-integer-dot.qpa",
+        "qpaSha256": "2d6cf3fb424857abc41befcad43e42b955198f7cc96fc3fd69c0e8a26878f2f9"
+      },
+      "cts-depth-clamp": {
+        "path": "build/venus-p2/review/swiftshader/cts-depth-clamp-WHDFjx/baseline.json",
+        "sha256": "c79401e402053869c3d74399d5314d1546cc9ac1b5a7c24e65eb0ae68835ca05",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 6
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-depth-clamp-WHDFjx/p2-depth-clamp.qpa",
+        "qpaSha256": "e113a279691aeb36ffa8174db09ad0fdf7a8707820ccddc767df6ac598b206bc"
+      },
+      "cts-null-descriptor": {
+        "path": "build/venus-p2/review/swiftshader/cts-null-descriptor-C6H0Pl/baseline.json",
+        "sha256": "46a8554ab95060e0e307d71e5b05b77a2519b96207a1eb0af551f8d501bb0263",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3,
+          "NotSupported": 3
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-null-descriptor-C6H0Pl/p2-null-descriptor.qpa",
+        "qpaSha256": "af1e3c029fe2d71499a24ee2aa43ae590f30987fb4054a9871af84676d4ded88"
+      },
+      "cts-subgroup-size-control": {
+        "path": "build/venus-p2/review/swiftshader/cts-subgroup-size-control-DLTQCG/baseline.json",
+        "sha256": "f6f80a8e19020f302484b31089bfed50d793b93e25de0a5a6c137bfd9b0623ad",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-subgroup-size-control-DLTQCG/p2-subgroup-size-control.qpa",
+        "qpaSha256": "abbf2dca8e6cf18e775b84198b54f76f581871f6be807868590201a042cdd92d"
+      },
+      "cts-maintenance4": {
+        "path": "build/venus-p2/m4-current-swiftshader/baseline.json",
+        "sha256": "b2159e036bbf9bd548068e70335c9d8a671313236ddcb8e8b33c7b725bddde4a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 27
+        },
+        "qpa": "build/venus-p2/m4-current-swiftshader/p2-maintenance4.qpa",
+        "qpaSha256": "f33724f881da832cf8df13fac4af3c6a31e38dc92582adf57e156acbe11abfd7"
+      },
+      "cts-maintenance4-image": {
+        "path": "build/venus-p2/m4-image-samples-swiftshader/baseline.json",
+        "sha256": "9e4e842de31e89aa5cebb9f42371c2bab8cce96d52f72896cd108340235384c8",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 1
+        },
+        "qpa": "build/venus-p2/m4-image-samples-swiftshader/p2-maintenance4-image.qpa",
+        "qpaSha256": "6d960e0d0927072539e5976fc509efe243b4a39f6cfd9b75eb846d60ecfe6707"
+      },
+      "cts-queue-family": {
+        "path": "build/venus-p2/review/swiftshader/cts-memory-queue-family-md7O7g/baseline.json",
+        "sha256": "02cb26440cb1f97297f16f717ab5c22cb878c9554e9d129052f619832ee2d469",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-memory-queue-family-md7O7g/p2-memory-queue-family.qpa",
+        "qpaSha256": "39f97c54a1844bd0b0a90a2f44c1fe029b5941c066514abced102dc03ddcc6c8"
+      },
+      "address-memory-model": {
+        "path": "build/venus-p2/address-memory-model-swiftshader/baseline.json",
+        "sha256": "64f2974caa7e9319f0d0bb43803d8407108c89913a943899eda63b418c89c021",
+        "status": "passed",
+        "hostExitCode": 0,
+        "addressCopy": {
+          "guestExitCode": 0,
+          "descriptorSets": 2,
+          "allocations": 3,
+          "aliasOffset": 256,
+          "copiedWords": 4,
+          "verifiedWords": 384,
+          "rendererReadbacks": 7
+        },
+        "fragment": {
+          "verifiedWords": 384,
+          "verifiedPixels": 4,
+          "copyExitCode": 0,
+          "drawExitCode": 0,
+          "serialDispatches": 0,
+          "copyReadbacks": 7,
+          "drawReadbacks": 3
+        }
+      },
+      "guest-local-size-id": {
+        "path": "build/venus-p2/local-size-id-vk11-swiftshader/baseline.json",
+        "sha256": "d000edd8915d1e5a653568be646d73e5289e4ba547fd533ecbaf90a04a98eb6e",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "local-size-id"
+        ]
+      },
+      "cts-sample-rate-shading": {
+        "path": "build/venus-p2/sample-rate-shading-swiftshader/baseline.json",
+        "sha256": "4cfd71236592f9f9ad724c6def8a75ce306fbde75f9854c8acb0dbf2bae08003",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/sample-rate-shading-swiftshader/p2-sample-rate-shading.qpa",
+        "qpaSha256": "bb85d282015965a9ff1ca007994b9ddaef872d7659219213dfb48213e5363383"
+      },
+      "guest-sample-rate-coverage": {
+        "path": "build/venus-p2/sample-rate-mask-swiftshader/baseline.json",
+        "sha256": "b53420dabbf5efa7ecfdb6d40b30559eedd40e3c8f668723d7f85609fe04fa96",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "blend-msaa",
+          "sample-rate-shading"
+        ]
+      },
+      "guest-bc-textures": {
+        "path": "build/venus-p2/review/swiftshader/bc-textures-HAdR6J/baseline.json",
+        "sha256": "7292a48614a1686ba77e1e0406e2261b977baea4e405f609d7a57c935e6ac590",
+        "status": "passed",
+        "hostExitCode": 0,
+        "cases": [
+          "texture",
+          "bc-textures"
+        ]
+      },
+      "coreVersionChecks": {
+        "1.2": {
+          "path": "build/venus-p2/review/swiftshader/core-1.2-M23tdT/baseline.json",
+          "sha256": "c59634872e764238b9e7523bf76e5daaf418a0ecbae06d321b6fad98ab8326f2",
+          "status": "failed",
+          "hostExitCode": 1,
+          "referenceStatus": 0,
+          "venusApi": "1.1.0"
+        },
+        "1.3": {
+          "path": "build/venus-p2/review/swiftshader/core-1.3-vzX1a4/baseline.json",
+          "sha256": "0b6e6c3303f90268583abc8d6ea55ddb3f17e45179c838d48012031eaca65e83",
+          "hostExitCode": 1,
+          "status": "failed",
+          "referenceStatus": 0,
+          "venusApi": "1.1.0"
+        }
+      },
+      "browserP1": {
+        "path": "build/venus-p2/review-dec10-p1-swiftshader.log",
+        "sha256": "b6a8a2dbdd1e08b25b949643ac81ef3961f71024e369464eb0efffb2aa97b64a",
+        "passed": 45
+      },
+      "vxTransferRegressions": {
+        "path": "build/venus-p2/review-vx-fixed-desc-swiftshader.log",
+        "sha256": "699e5f556924d6038c733ad60450ab49dbc9684d55e76b3f3a6c8ed96ba6547c",
+        "passed": 72
+      },
+      "cts-pipeline-cache-control": {
+        "path": "build/venus-p2/review/swiftshader/cts-pipeline-cache-control-1rEy3X/baseline.json",
+        "sha256": "a7f34dd48b70419da7e397d08d9266e3e2c01b729671d934a2c85cd85bf9ab9f",
+        "status": "passed",
+        "hostExitCode": 0,
+        "counts": {
+          "QualityWarning": 4,
+          "Pass": 2
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-pipeline-cache-control-1rEy3X/p2-pipeline-cache-control.qpa",
+        "qpaSha256": "1b6658bcc8294ffb488c4f91eaf2a0d5c60f4cbd0179422d53051786de6233e5"
+      },
+      "cts-robust-images": {
+        "path": "build/venus-p2/review/swiftshader/cts-robust-images-9If1Rq/baseline.json",
+        "sha256": "0cb155bddab18202ca6c5ac1558c610bcd2970ccf7a92c4ceef687c60cf3d8bf",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 5
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-robust-images-9If1Rq/p2-robust-images.qpa",
+        "qpaSha256": "4daabe2dd96722cf655000960703feffd0eba8cad1393004c0ef756c3e761b76"
+      },
+      "browser-robust-atomic": {
+        "path": "build/venus-p2/robust-atomic-swiftshader.log",
+        "sha256": "c75d6d659b24e85fc2f4a751d760b2db6ca34e027ac0d6e213c6c403261d648e",
+        "passed": 1,
+        "cases": [
+          "p2.atomic-storage-buffer-bounds"
+        ]
+      },
+      "guest-address-struct-and-native-atomic": {
+        "path": "build/venus-p2/address-memory-model-struct-atomic-swiftshader/baseline.json",
+        "sha256": "b833169845822cd42c8fe4acb942c39cea6c63d03075618eadc939e237a3ff40",
+        "status": "passed",
+        "hostExitCode": 0
+      },
+      "cts-precise-occlusion": {
+        "path": "build/venus-p2/review/swiftshader/cts-precise-occlusion-bxemQz/baseline.json",
+        "sha256": "d601be21fbf6290f335b4cb2f4ab439a65bb0387d40a81c335dc739f1d0af457",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-precise-occlusion-bxemQz/p2-precise-occlusion.qpa",
+        "qpaSha256": "f5c57c2f094e79cff6380108be8a84029e6f59010900cfabe20b09063a31a984"
+      },
+      "cts-vulkan12-candidate": {
+        "path": "build/venus-p2/review/swiftshader/cts-spirv-core12-WadtbZ/baseline.json",
+        "sha256": "654cb69ce5e41d7456f8e89933e61b7285156cd19a82ddc9f493277ea450be40",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 15
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-spirv-core12-WadtbZ/p2-spirv-core12.qpa",
+        "qpaSha256": "8c74029a45546bc65a0962c116aecf200768a271f2754acc048890e02c633565",
+        "coreDevice": {
+          "apiVersion": "1.2.0",
+          "vktestStatus": 0,
+          "cases": [
+            "capabilities",
+            "host-query-reset",
+            "timeline",
+            "separate-depth-stencil"
+          ],
+          "passed": true
+        }
+      },
+      "guest-address-ssbo-alias": {
+        "path": "build/venus-p2/address-ssbo-alias-swiftshader/baseline.json",
+        "sha256": "106b1bd7b39eb4e3966f6312991a7c7922dd511f184f95ee5c4aa86d326c1bff",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "browserP2Current": {
+        "path": "build/venus-p2/review-p2-final-swiftshader.log",
+        "sha256": "ecdd3b6f138749d87d9ed0d0edf5724ee54c36a8e773b92b745348e9d604963f",
+        "passed": 19,
+        "cases": [
+          "p2.storage-buffer-bounds",
+          "p2.packed-buffer-bounds",
+          "p2.fixed-storage-buffer-bounds",
+          "p2.atomic-storage-buffer-bounds",
+          "p2.scalar-uniform",
+          "p2.varying-prefix",
+          "p2.null-buffer-bindings",
+          "p2.uniform-standard-layout",
+          "p2.singleton-broadcast",
+          "p2.bc-textures",
+          "p2.clip-distances",
+          "p2.geometry",
+          "p2.cull-distances",
+          "p2.non-solid",
+          "p2.fragment-demote",
+          "p2.precise-occlusion",
+          "p2.robust-images",
+          "p2.spirv16",
+          "p2.helper-query"
+        ]
+      },
+      "cts-non-semantic-info": {
+        "path": "build/venus-p2/non-semantic-info-swiftshader/baseline.json",
+        "sha256": "7fcf9c355a1bc569bcff7301f7b900d6045bd16c5bf0e958e79d859aee38fbaf",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 8
+        },
+        "qpa": "build/venus-p2/non-semantic-info-swiftshader/p2-non-semantic-info.qpa",
+        "qpaSha256": "bf82fbcb80c91136b8b55d51c30760c7e6129993b76be78a552e845af1c8c4d9"
+      },
+      "guest-fragment-memory-model": {
+        "path": "build/venus-p2/fragment-vulkan-memory-model-swiftshader/baseline.json",
+        "sha256": "eb6ce068d66b597600ca612e89ec15eb30b015afd6fd988314ecf279d3bb563c",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "browser-precise-occlusion-segmented": {
+        "path": "build/venus-p2/precise-large-swiftshader.log",
+        "sha256": "c24fd70134ffde9ba59947343addb2dde49a3a1200701d31f1ea74f89d718cc6",
+        "passed": 1,
+        "samples1": 1200,
+        "samples4": 4800
+      },
+      "cts-mirror-clamp": {
+        "path": "build/venus-p2/review/swiftshader/cts-mirror-clamp-Z83vYZ/baseline.json",
+        "sha256": "ddf75562064829db137c9e9b838e529e400f50f81cacadcddeff6dd8a2f9db5a",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 4,
+          "NotSupported": 1
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-mirror-clamp-Z83vYZ/p2-mirror-clamp.qpa",
+        "qpaSha256": "e1162b95d701959a2d6244da06d76edf35763c818d5d6d76d6c7f9e4c313a274"
+      },
+      "guest-strong-cas": {
+        "path": "build/venus-p2/strong-cas-swiftshader/baseline.json",
+        "sha256": "c468b38fdc40788d40a7ad5b164b4df1729d17189cc80d065013a8bd42668388",
+        "hostExitCode": 0,
+        "status": "passed"
+      },
+      "cts-robust-buffers": {
+        "path": "build/venus-p2/review/swiftshader/cts-robust-buffers-rPvCjp/baseline.json",
+        "sha256": "9a10a29b95a6ba13d0a399ca080f826cb9781c7f0797ca671774912d406059c8",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 8
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-robust-buffers-rPvCjp/p2-robust-buffers.qpa",
+        "qpaSha256": "2f92cd41a58fb793e6ec382d3cb34aeb7e178e6d6c034a7fe01a3897606ea584"
+      },
+      "cts-vulkan13-candidate": {
+        "path": "build/venus-p2/review/swiftshader/cts-spirv-core13-2YtZLu/baseline.json",
+        "sha256": "413c5805c22874b12c402631697840f01854acfdcabc646303f417c85ec51966",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-spirv-core13-2YtZLu/p2-spirv-core13.qpa",
+        "qpaSha256": "68400bdc52a94b2fe0c128bd5baeea9d1dd8b00db71d39a27be06ad170b903be",
+        "coreDevice": {
+          "apiVersion": "1.3.0",
+          "vktestStatus": 0,
+          "cases": [
+            "capabilities",
+            "host-query-reset",
+            "timeline",
+            "local-size-id",
+            "dynamic-rendering",
+            "sync2",
+            "separate-depth-stencil"
+          ],
+          "passed": true
+        }
+      },
+      "cts-helper-query": {
+        "path": "build/venus-p2/helper-query-evidence-swiftshader/baseline.json",
+        "sha256": "f39940012fd78cfb07623363e464bbdf388b6e0ad448652008c6a2fb92f10757",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 3
+        },
+        "qpa": "build/venus-p2/helper-query-evidence-swiftshader/p2-helper-query.qpa",
+        "qpaSha256": "2ddc806b3ccc001e74a3a75ed38b103a043238b87a399b463ad1954a04dfd577",
+        "helperQueryDraws": 64
+      },
+      "cts-core13-semantics": {
+        "path": "build/venus-p2/review/swiftshader/cts-core13-semantics-z8GNlh/baseline.json",
+        "sha256": "b9e8b39ca601c5b25b93b923f5984478d93a0376f4b96c0daad4222aab5e9f6c",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 7
+        },
+        "qpa": "build/venus-p2/review/swiftshader/cts-core13-semantics-z8GNlh/p2-core13-semantics.qpa",
+        "qpaSha256": "6efec93a0179c56328970bf14161f48908ac35d1530c44ee52edafd95cd1cd83",
+        "helperQueryDraws": 32,
+        "serialDispatches": 200
+      },
+      "cts-multi-viewport": {
+        "path": "build/venus-p2/multi-viewport-swiftshader/baseline.json",
+        "sha256": "9301956a5c343e21a8ac40fe8d2f510a311df129ee806c3039a294cda4a80aff",
+        "hostExitCode": 0,
+        "status": "passed",
+        "counts": {
+          "Pass": 16
+        },
+        "qpa": "build/venus-p2/multi-viewport-swiftshader/p2-multi-viewport.qpa",
+        "qpaSha256": "bc21da3d882c8633b17b40be022f651f6acea680795555314df468d14c4a58fc"
+      },
+      "browser-p2": {
+        "path": "build/venus-p2/review/p2-qualification-swiftshader.log",
+        "sha256": "a5437fcad66314fcf2ba6a3dab32435c1fcde70e9f6fbbbf36f6215a98b6c917",
+        "status": "PASS",
+        "cases": 24
+      },
+      "browser-vx": {
+        "path": "build/venus-p2/review/vx-qualification-swiftshader.log",
+        "sha256": "699e5f556924d6038c733ad60450ab49dbc9684d55e76b3f3a6c8ed96ba6547c",
+        "status": "PASS"
+      }
+    }
+  },
+  "remaining": [
+    "The experimental profiles negotiate Vulkan 1.2.0 and 1.3.0, with targeted core vktest and CTS passes. The default device still reports 1.1.0. Broader combinations and release conformance remain open.",
+    "Physical address copying and scalar SSBO aliasing pass on both backends. Pointer flow, aggregate aliased loads and stores, and Vulkan device-scope synchronization for wider operations remain incomplete.",
+    "The isolated robustness2 profile passes eight upstream compute and fragment scalar-buffer cases on both backends. General robustness2 and scalar block layout still need broader coverage."
+  ],
+  "proxycon": {
+    "report": "build/venus-p2/review/metal/proxycon-Grdk61/baseline.json",
+    "reportSha256": "4f47569df9416654ae473bbd64c7502bd724c6bb6a1c9f088875b3c2223b112c",
+    "dxvkLog": "build/venus-p2/review/metal/proxycon-Grdk61/dxvk-d3d9.log",
+    "dxvkLogSha256": "86a3469572259a491171f1f005ed7d4f30f96dbc1b2441334b6b4c6a12b1b11b",
+    "renderer": "build/venus-p2/review/metal/proxycon-Grdk61/renderer.json",
+    "rendererSha256": "e9740519a73e4e2f8d8e70c4b85e26a3d72fdda7acca399b9524c31a24a49334",
+    "result": "build/venus-p2/review/metal/proxycon-Grdk61/proxycon.3dr",
+    "resultSha256": "a66145d857b5a0580d7efc098fc28a30f0e4939a7ed3bd229648f1a1b13d5c93",
+    "review": "build/venus-p2/review/metal/proxycon-Grdk61/scene-review.json",
+    "reviewSha256": "37110c075882d6b7929f294a2663139f098db578f2b9627c2d53310815a84ed6",
+    "fps": 1.787344456,
+    "settings": {
+      "Width": "1280",
+      "Height": "1024",
+      "Anti-Aliasing": "None",
+      "Anti-Aliasing Quality": "0",
+      "Texture Filtering": "Optimal",
+      "Anisotropic Level": "1",
+      "VS Profile": "3_0",
+      "PS Profile": "3_0",
+      "Force full precision": "No",
+      "Disable HW shadow mapping": "No",
+      "Disable post-processing": "No",
+      "Force software vertex shader": "No",
+      "Color mipmaps": "No",
+      "Force software FP filtering": "No",
+      "Repeat tests": "Off",
+      "Fixed framerate": "Off",
+      "Display Changed": "No",
+      "NullPS": "No",
+      "Invalid Score": "No"
+    },
+    "physicalDevice": {
+      "apiVersion": "1.3.0",
+      "deviceName": "Virtio-GPU Venus (v86 WebGPU)",
+      "driverName": "venus",
+      "driverID": 22
+    },
+    "drawCommands": 288219,
+    "vxBatches": 3467,
+    "drawErrors": 0,
+    "venusErrors": 0,
+    "defaultControl": {
+      "report": "build/venus-p2/review/metal/proxycon-9xaEeG/baseline.json",
+      "reportSha256": "b59d0ef7374a3b5427600ab32f04678935210503b2176d12319bacccf00cadc1",
+      "dxvkLog": "build/venus-p2/review/metal/proxycon-9xaEeG/dxvk-d3d9.log",
+      "dxvkLogSha256": "a8fe36ac8cfd03cc5e51dc04519a1995cb4e48ba6997caf8f019c8cc5268d5f0",
+      "drawCommands": 0,
+      "fps": null
+    },
+    "deviceCreationAudit": {
+      "path": "build/venus-p2/dxvk-device-audit/summary.json",
+      "sha256": "9f37eb2ef6c59b00049c79c8c5506b457a7485f784bc93d0458fb3ea024d7e38"
+    },
+    "vulkan13Candidate": {
+      "report": "build/venus-p2/review/metal/proxycon-NIAaBC/baseline.json",
+      "reportSha256": "822470347f55b6f817ad82cb88d12bf151e25d2068da617d56f5d7e6a96d2ac3",
+      "dxvkLog": "build/venus-p2/review/metal/proxycon-NIAaBC/dxvk-d3d9.log",
+      "dxvkLogSha256": "93d8ced42d585f24595fd1695e5314608d8c6e660e4b9996bfb0259ebc3ec51c",
+      "device": {
+        "name": "Virtio-GPU Venus (v86 WebGPU)",
+        "driver": "venus 26.1.6"
+      },
+      "drawCommands": 0,
+      "fps": null,
+      "diagnostic": {
+        "path": "build/venus-p2/dxvk-native-device-probe/bisect.log",
+        "sha256": "4b4a61337ad4f2d1e05370fd925e237a49092da63b70d6be41e04229ce897dc1",
+        "vkResult": -8,
+        "feature": "textureCompressionBC"
+      }
+    },
+    "nativeBCCandidate": {
+      "report": "build/venus-p2/review/metal/proxycon-xrKwog/baseline.json",
+      "reportSha256": "1e63286970872366a5c1cae613ae66aa09837fe46d6e750eeea4eaafb4a855ef",
+      "dxvkLog": "build/venus-p2/review/metal/proxycon-xrKwog/dxvk-gt1.log",
+      "dxvkLogSha256": "977c3799d932b3de0790a12071fa49dc8bf36f53184835517d4303c8f1ad33b6",
+      "device": {
+        "name": "Virtio-GPU Venus (v86 WebGPU)",
+        "driver": "venus 26.1.6"
+      },
+      "deviceAttempts": [
+        {
+          "result": 0,
+          "extensions": []
+        },
+        {
+          "result": 0,
+          "extensions": [
+            "VK_EXT_robustness2",
+            "VK_EXT_transform_feedback",
+            "VK_KHR_external_semaphore",
+            "VK_KHR_timeline_semaphore",
+            "VK_KHR_external_semaphore_fd",
+            "VK_EXT_image_drm_format_modifier",
+            "VK_EXT_queue_family_foreign"
+          ]
+        }
+      ],
+      "drawCommands": 0,
+      "phase": "select-gt1",
+      "fps": null,
+      "hardwareCheck": {
+        "path": "build/venus-p2/review/metal/proxycon-xrKwog/failure.png",
+        "sha256": "ef5b3bb542e5357e5408df99c6e4a62bd5beebe3721d4d24123f594ed461343a"
+      },
+      "d3d9PresentProbe": {
+        "path": "build/venus-p2/dxvk-wsi-stock-params/venus-probe.txt",
+        "sha256": "775a251ddb53f84f0e589562d6d1e0b44d563561d15ab3d2c4a391d83ac8a654"
+      },
+      "hardwareCheckDetails": {
+        "requiredD3D9MaxPointSize": 64,
+        "reportedD3D9MaxPointSize": 1,
+        "diagnostic": {
+          "path": "build/venus-p2/dxvk-call-tracer/metal-confirm/dxvk-com-commands.log",
+          "sha256": "b350662642f01c334dbb8055d200b9f9e94172636c9a5370134f88b9cafff541"
+        },
+        "stockReport": {
+          "path": "build/venus-p2/review/metal/proxycon-QbLOa8/baseline.json",
+          "sha256": "16493a6818b58ac638d2e233ab8046ca884ef860cefddb17cb007f71fcdb5b4e"
+        }
+      }
+    },
+    "rejectedDrawRun": {
+      "report": {
+        "path": "build/venus-p2/review/metal/proxycon-HsCvrU/baseline.json",
+        "sha256": "945b54d1db0627c0f05b7c7df425aeb22ebe8f38d7e02e5d9a55afaaccbef168"
+      },
+      "result": {
+        "path": "build/venus-p2/review/metal/proxycon-HsCvrU/proxycon.3dr",
+        "sha256": "85bc3a349f3c28422713efe16ee6ee480728d138c9f0a3633ac44b38f8038600"
+      },
+      "fps": 0.53774792,
+      "drawErrors": 12,
+      "accepted": false
+    },
+    "pipelinePreflight": {
+      "path": "build/venus-p2/binding-collision-trace/preflight-adapter-verified-metal.log",
+      "sha256": "08d8f6e66ec275fc20a523f1028fbbd9014775123e1250f41e7086f2dfdf5d6d",
+      "passed": 84,
+      "stages": 103
+    },
+    "rendererWarnings": [
+      "this clamp-to-border sampler uses clamp to edge",
+      "vertex binding 1 has nothing bound (zeros)"
+    ]
+  }
+}

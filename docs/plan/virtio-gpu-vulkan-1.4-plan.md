@@ -82,6 +82,20 @@ Venus 实验路径接收客体提交的 SPIR-V，针对有界、无循环、仅�
 2. 分别闭合 1.2、1.3 的强制清单。1.2 先打通 timeline、核心与扩展别名、查询和资源布局。1.3 接入设备地址与内存模型，再验证 synchronization2 的 barrier/submit/event、copy commands2、扩展动态状态、dynamic rendering 及 SPIR-V 路径。使用计算写入→图形读取→transfer 回读，以及 GPU 写入→客体 fence→CPU 读取的用例验证顺序。每完成一级，用开发配置从客体核对该物理设备版本，并跑该级对应的定向 CTS。
 3. 建立 **DXVK 2.4 x32 + 3DMark06** 用例，补齐该版本需要的 `VK_EXT_robustness2`、`nullDescriptor`、`robustBufferAccess2` 等能力。P2 的应用验收点是用 DXVK 的 `d3d9.dll` 在 Venus 上跑完首个图形场景 Return to Proxycon，取得有效 FPS 和实际渲染帧，并从日志核对所选设备。随后在 1.4 候选配置上执行文末的完整计分验收。[DXVK 2.4](https://github.com/doitsujin/dxvk/releases/tag/v2.4) · [该代驱动要求](https://github.com/doitsujin/dxvk/wiki/Driver-support/f5af9c51227a8fc1fd41d62e88af2ff6820b9513)
 
+#### P2 当前验收记录
+
+Alpine 客体已通过 timeline、synchronization2、copy commands2、扩展动态状态、独立深度与模板布局，以及多视图的定向上游用例。多视图的 4× RGBA32Float 路径将颜色分量分配到四张 4× R32Float 纹理，保留原生采样位置和完整的 32 位浮点精度。当前覆盖单个逻辑目标的 resolve；多颜色目标、混合和 alpha-to-coverage 的组合仍待验证。
+
+两种 WebGPU 后端分别通过 27 项 maintenance4、1 项预创建图像内存需求、17 项整数点积、7 项子组规模、6 项终止调用、6 项深度钳制、4 项 QueueFamily 内存模型和 3 项空图像描述符 CTS。实验性的 scalar block layout 也让两端通过了 3 项空缓冲区 CTS。设备地址实验验证了同一 dispatch 内物理指针和普通标量 SSBO 的双向别名、256 字节动态偏移、快照恢复和 Vulkan transfer 回读。两个后端都验证了计算强 CAS，以及片元 QueueFamily、Device relaxed 原子操作跨绘制的可见性。通用设备作用域同步、着色器指针操作和完整 robustness2 仍待补齐。
+
+两个后端各通过 5 项 4× 逐样本着色、5 项图像鲁棒性、7 项基础几何着色、4 项精确遮挡、4 项镜像钳制和 1 项整图元裁剪距离上游 CTS。镜像钳制另有 1 项需要独立计算队列，按原测试报告跳过。对齐的 2D BC1 RGBA、BC2、BC3 均通过 Alpine 客体绘制回读。WebGPU 回读验证了原始 helper 调用与 demote 后的查询，以及固定存储数组原子操作的两个范围约束。[实验结果](../../tests/acceptance/venus/p2-progress.json)
+
+两个 WebGPU 后端的 Vulkan 1.2 候选均由 Venus 协商到 1.2.0，各通过 4 项核心客体测试和 15 项上游 CTS。1.3 候选真实协商到 1.3.0，两端各通过 7 项核心客体测试、3 项 SPIR-V 1.6 上游 CTS 和 7 项组合 CTS。组合测试验证了设备作用域 acquire/release、扩展动态状态、物理指针访问、图像鲁棒性、整数点积、工作组零初始化与 demote。独立实验另各通过 8 项 non-semantic CTS 和 3 项 demote CTS，后者每端验证了 64 次带 helper 查询的实际绘制。默认设备仍报告 1.1.0。[Vulkan 强制能力](https://docs.vulkan.org/spec/latest/chapters/features.html#features-requirements) · [核心版本差异](https://docs.vulkan.org/spec/latest/appendices/versions.html)
+
+补齐 DXVK 固定请求的 `textureCompressionBC` 后，Metal 上 25 项上游 CTS 通过，覆盖全部 16 种 Vulkan BC 格式、非二次幂 mip、线性 blit 和压缩图像拷贝。原版 3DMark06 要求最大点大小至少为 64 像素。候选通过 GPU 扩展点图元，两种 WebGPU 后端均通过 7 项点大小和 `PointCoord` CTS，以及 6 项 scaled 顶点格式 CTS。[P2 复测入口](../../tests/acceptance/venus/README.md#p2-vulkan-capability-and-application-gate)
+
+P2 已通过。原版 32 位 DXVK 2.4 在 Alpine 上选择 Vulkan 1.3.0 Venus 并经 WebGPU 完成 3DMark06 Return to Proxycon。原始 `.3dr` 在 1280×1024、无抗锯齿、Optimal 纹理过滤下记录了 1.787344456 FPS。复核了机库和 Deck 5 走廊的两帧实际画面。宿主共处理 288,219 条绘制命令和 3,467 批 VX 工作，Venus 命令处理和 WebGPU 绘制均无错误。运行时记录了边框采样回退到边缘钳制，以及未绑定顶点槽按零值读取。[P2 验收记录](../../tests/acceptance/venus/p2-progress.json)
+
 ### P3　完成 1.4 核心、资源上限和恢复语义
 
 把 P1 的实现接入 Venus 资源、管线、命令模型和 VX。逐项补齐 1.4 新提升的功能与旧版本现在必须提供的能力，覆盖 maintenance5/6、push descriptor、dynamic rendering local read、子组、索引、线光栅化、主机拷贝或队列方案。按规范条件处理 depth/stencil、MSAA local read 等可选范围。对每个新增格式校验 format features、image format properties、实际创建、传输和对应的采样、存储或渲染用途。[版本差异与条件](https://docs.vulkan.org/spec/latest/appendices/versions.html)
