@@ -1,0 +1,5 @@
+dEQP-VK.spirv_assembly.instruction.compute.decoration_group.all
+dEQP-VK.spirv_assembly.instruction.compute.indexing.input.non16basealignment.opaccesschain
+dEQP-VK.spirv_assembly.instruction.spirv1p4.hlsl_functionality1.counter_buffer
+dEQP-VK.spirv_assembly.instruction.spirv1p4.hlsl_functionality1.decorate_string
+dEQP-VK.spirv_assembly.instruction.spirv1p4.hlsl_functionality1.member_decorate_string

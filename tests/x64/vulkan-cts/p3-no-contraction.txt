@@ -1,0 +1,11 @@
+dEQP-VK.spirv_assembly.instruction.compute.indexing.input.struct.opptraccesschain_s16
+dEQP-VK.spirv_assembly.instruction.compute.indexing.input.struct.opptraccesschain_u16
+dEQP-VK.spirv_assembly.instruction.compute.nocontraction.addition
+dEQP-VK.spirv_assembly.instruction.compute.nocontraction.both
+dEQP-VK.spirv_assembly.instruction.compute.nocontraction.multiplication
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.addition_frag
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.addition_vert
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.both_frag
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.both_vert
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.multiplication_frag
+dEQP-VK.spirv_assembly.instruction.graphics.nocontraction.multiplication_vert

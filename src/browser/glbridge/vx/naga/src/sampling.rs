@@ -82,3 +82,94 @@ pub fn restore(module: &mut naga::Module, list: &[(bool, u32, Sampling)]) {
         }
     }
 }
+
+/// The SPIR-V reader infers the comparison type on global samplers, but
+/// sampler parameters passed to a Dref helper may retain the ordinary type.
+/// Naga stores callees first, so propagate comparison use to callers in arena order.
+pub(super) fn comparison_parameters(module: &mut naga::Module) {
+    use naga::{Block, Expression, Function, Handle, Statement, Type};
+    use std::collections::{BTreeMap, BTreeSet};
+    type Params = BTreeMap<Handle<Function>, BTreeSet<usize>>;
+    fn callers(block: &Block, params: &Params, needed: &mut Vec<Handle<Expression>>) {
+        for statement in block.iter() {
+            match statement {
+                Statement::Call { function, arguments, .. } => {
+                    if let Some(indices) = params.get(function) {
+                        needed.extend(indices.iter().filter_map(|&index| arguments.get(index).copied()));
+                    }
+                }
+                Statement::Block(body) => callers(body, params, needed),
+                Statement::If { accept, reject, .. } => {
+                    callers(accept, params, needed);
+                    callers(reject, params, needed);
+                }
+                Statement::Switch { cases, .. } => for case in cases { callers(&case.body, params, needed); },
+                Statement::Loop { body, continuing, .. } => {
+                    callers(body, params, needed);
+                    callers(continuing, params, needed);
+                }
+                _ => (),
+            }
+        }
+    }
+    // WGSL has no bias operand on a comparison sampler. A literal
+    // zero bias is equivalent to automatic derivative selection.
+    for f in module.functions.iter_mut().map(|(_, f)| f).chain(module.entry_points.iter_mut().map(|e| &mut e.function)) {
+        let mut automatic = Vec::new();
+        for (id, expression) in f.expressions.iter() {
+            if let Expression::ImageSample { depth_ref: Some(_), level: naga::SampleLevel::Bias(bias), .. } = expression {
+                let value = match f.expressions[*bias] {
+                    Expression::Constant(c) => &module.global_expressions[module.constants[c].init],
+                    ref value => value,
+                };
+                if matches!(value, Expression::Literal(naga::Literal::F32(v)) if *v == 0.0) {
+                    automatic.push(id);
+                }
+            }
+        }
+        for id in automatic {
+            if let Expression::ImageSample { level, .. } = &mut f.expressions[id] { *level = naga::SampleLevel::Auto; }
+        }
+    }
+    let mut params = Params::new();
+    let handles: Vec<_> = module.functions.iter().map(|(h, _)| h).collect();
+    for function in handles.into_iter().map(|h| (Some(h), &module.functions[h]))
+        .chain(module.entry_points.iter().map(|e| (None, &e.function))) {
+        let (handle, f) = function;
+        let mut needed = Vec::new();
+        for (_, expression) in f.expressions.iter() {
+            if let Expression::ImageSample { image, sampler, depth_ref: Some(_), .. } = expression {
+                needed.push(*image);
+                needed.push(*sampler);
+            }
+        }
+        if !params.is_empty() { callers(&f.body, &params, &mut needed); }
+        for resource in needed {
+            match f.expressions[resource] {
+                Expression::FunctionArgument(index) => if let Some(h) = handle {
+                    params.entry(h).or_default().insert(index as usize);
+                }
+                Expression::GlobalVariable(var) => {
+                    let ty = &mut module.global_variables[var].ty;
+                    *ty = comparison_type(&mut module.types, *ty);
+                }
+                _ => (),
+            }
+        }
+    }
+    fn comparison_type(types: &mut naga::UniqueArena<Type>, ty: Handle<Type>) -> Handle<Type> {
+        let inner = match types[ty].inner {
+            TypeInner::Sampler { .. } => TypeInner::Sampler { comparison: true },
+            TypeInner::Image { dim, arrayed, class: naga::ImageClass::Sampled { multi, .. } } =>
+                TypeInner::Image { dim, arrayed, class: naga::ImageClass::Depth { multi } },
+            _ => return ty,
+        };
+        types.insert(Type { name: None, inner }, naga::Span::UNDEFINED)
+    }
+    for (h, indices) in params {
+        for index in indices {
+            let ty = &mut module.functions[h].arguments[index].ty;
+            *ty = comparison_type(&mut module.types, *ty);
+        }
+    }
+}

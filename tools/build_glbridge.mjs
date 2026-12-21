@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const source = new URL("src/browser/glbridge/", root);
-const output = new URL("build/glbridge/", root);
+const output = new URL((process.env.GPU_VENUS_BUILD_DIR || "build/glbridge") + "/", root);
 // Keep this order explicit: the existing modules bind dependencies at load time.
 const files = [
     "webgpu_host.js",
@@ -18,7 +18,7 @@ const files = [
     "gl-webgpu/gl_arb_program.js", "gl-webgpu/gl_shadow_arb.js", "gl-webgpu/gl_snapshot_codec.js", "gl-webgpu/gl_gpu_snapshot.js", "gl-webgpu/gl_renderer_snapshot.js", "gl-webgpu/gl_executor.js",
     "d3d9-webgpu/d9wg_snapshot.js", "graphics_journal.js", "graphics_checkpoint_format.js", "v86_network_bridge.js", "webgpu_compositor.js", "v86gl_device.js", "graphics_proxy.js",
     "shader_ir/dxbc_frontend.js", "shader_ir/wgsl_emitter.js", "gx/tessellator_wgsl.js", "gx/gx_executor.js",
-    "vx/vx_executor.js", "svga_renderer.js",
+    "vx/precise_occlusion.js", "vx/points.js", "vx/polygon.js", "vx/lines.js", "vx/ycbcr.js", "vx/vx_executor.js", "svga_renderer.js",
 ];
 const contents = await Promise.all(files.map(file => read_file(new URL(file, source), "utf8")));
 // GX's format table, from the device's (tools/svga_gx_formats.mjs)
@@ -90,7 +90,10 @@ let built = spawnSync("cargo", [...cargo_args, "--offline"], { cwd: naga, stdio:
     spawnSync("cargo", cargo_args, { cwd: naga, stdio: "inherit" }).status === 0;
 if(built) await copy_file(new URL("build/wasm32-unknown-unknown/release/vx_naga.wasm", root), new URL("vx_naga.wasm", output));
 else console.warn("cargo failed: build/glbridge/vx_naga.wasm (Venus's shaders) is not built");
-await write_file(new URL("manifest.json", output), JSON.stringify({ revision, files: [
+const digest = bytes => create_hash("sha256").update(bytes).digest("hex");
+const venusSha256 = built ? { "libv86-webgpu.js": digest(bundle),
+    "vx_naga.wasm": digest(await read_file(new URL("vx_naga.wasm", output))) } : undefined;
+await write_file(new URL("manifest.json", output), JSON.stringify({ revision, venusSha256, files: [
     "libv86-webgpu.js", "d3d9_shader_worker.js", "d3d9_shader_pipeline.js", "graphics_journal_worker.js", "d9wg_diagnostics.js",
     "v86gl-device.js", "glslang.wasm", ...(built ? ["vx_naga.wasm"] : []),
 ] }, null, 2) + "\n");

@@ -1,0 +1,5 @@
+dEQP-VK.spirv_assembly.instruction.spirv1p4.uniformid.partially_active_uniform_id
+dEQP-VK.spirv_assembly.instruction.spirv1p4.uniformid.subgroup_cfg_uniform_id
+dEQP-VK.spirv_assembly.instruction.spirv1p4.uniformid.subgroup_uniform
+dEQP-VK.spirv_assembly.instruction.spirv1p4.uniformid.workgroup_cfg_uniform_id
+dEQP-VK.spirv_assembly.instruction.spirv1p4.uniformid.workgroup_uniform

@@ -1,0 +1,306 @@
+--- a/src/virtio/vulkan/vn_host_copy.c
++++ b/src/virtio/vulkan/vn_host_copy.c
+@@ -107,27 +107,25 @@
+    return total_size;
+ }
+ 
++struct vn_host_copy_pitches {
++   size_t row_size, row_extent, slice_extent, rows, slices;
++   uint32_t block_height;
++};
++
+ static size_t
+ vn_get_copy_size(VkImage img_handle,
+                  const VkImageSubresourceLayers *subres_layers,
+                  uint32_t mem_row_length,
+                  uint32_t mem_img_height,
+-                 VkExtent3D img_extent)
++                 VkExtent3D img_extent,
++                 struct vn_host_copy_pitches *pitches)
+ {
+    VK_FROM_HANDLE(vk_image, img_vk, img_handle);
+ 
+-   VkFormat format = img_vk->format;
++   /* The host pointer addresses texels of the selected plane or aspect. */
++   const VkFormat format =
++      vk_format_get_aspect_format(img_vk->format, subres_layers->aspectMask);
+ 
+-   /* Per spec: Table 30. Depth/Stencil Aspect Copy Table */
+-   const bool copy_depth =
+-      subres_layers->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT;
+-   const bool copy_stencil =
+-      subres_layers->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT;
+-   if (copy_depth && !copy_stencil)
+-      format = vk_format_depth_only(format);
+-   else if (!copy_depth && copy_stencil)
+-      format = vk_format_stencil_only(format);
+-
+    const uint32_t width = mem_row_length ?: img_extent.width;
+    const uint32_t height = mem_img_height ?: img_extent.height;
+    const uint32_t bw = vk_format_get_blockwidth(format);
+@@ -151,9 +149,31 @@
+       last_slice_offset;
+    const size_t last_row_size = DIV_ROUND_UP(img_extent.width, bw) * bs;
+ 
++   if (pitches) {
++      *pitches = (struct vn_host_copy_pitches){
++         .row_size = last_row_size,
++         .block_height = bh,
++         .row_extent = row_extent,
++         .slice_extent = slice_extent,
++         .rows = DIV_ROUND_UP(img_extent.height, bh),
++         .slices = (size_t)layer_count * img_extent.depth,
++      };
++   }
++
+    return last_row_size + last_row_offset;
+ }
+ 
++/* The reply pool rounds up to a power of two including its header. Keep
++ * large transfers below the shared aperture budget while respecting block
++ * boundaries, array layers and the host's original row and slice pitches.
++ * Opaque MEMCPY layouts must stay intact.
++ */
++static size_t
++vn_host_copy_band_rows(const struct vn_host_copy_pitches *pitches)
++{
++   return pitches->row_size ? MAX2(1, (8u << 20) / pitches->row_size) : 0;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vn_CopyImageToMemory(VkDevice device,
+                      const VkCopyImageToMemoryInfo *pCopyImageToMemoryInfo)
+@@ -163,21 +183,52 @@
+    const VkImageToMemoryCopy *regions = info->pRegions;
+ 
+    for (uint32_t i = 0; i < info->regionCount; i++) {
++      const bool raw_copy = info->flags & VK_HOST_IMAGE_COPY_MEMCPY;
++      struct vn_host_copy_pitches pitches = { 0 };
+       const size_t data_size =
+-         (info->flags & VK_HOST_IMAGE_COPY_MEMCPY)
++         raw_copy
+             ? vn_get_memcpy_size(device, info->srcImage,
+                                  &regions[i].imageSubresource)
+             : vn_get_copy_size(info->srcImage, &regions[i].imageSubresource,
+                                regions[i].memoryRowLength,
+                                regions[i].memoryImageHeight,
+-                               regions[i].imageExtent);
++                               regions[i].imageExtent, &pitches);
+ 
++      const size_t band = vn_host_copy_band_rows(&pitches);
++      if (band && pitches.row_size * pitches.rows * pitches.slices > (8u << 20) &&
++          (pitches.rows > band || pitches.slices > 1)) {
++         VkImageToMemoryCopy part = regions[i];
++         VkCopyImageToMemoryInfo sub = *info;
++         sub.regionCount = 1;
++         sub.pRegions = &part;
++         part.imageExtent.depth = 1;
++         part.imageSubresource.layerCount = 1;
++         const uint32_t depth = regions[i].imageExtent.depth;
++         for (size_t slice = 0; slice < pitches.slices; slice++) {
++            part.imageSubresource.baseArrayLayer =
++               regions[i].imageSubresource.baseArrayLayer + slice / depth;
++            part.imageOffset.z = regions[i].imageOffset.z + slice % depth;
++            for (size_t row = 0; row < pitches.rows; row += band) {
++               const size_t y = row * pitches.block_height;
++               part.imageOffset.y = regions[i].imageOffset.y + y;
++               part.imageExtent.height = MIN2(regions[i].imageExtent.height - y,
++                                              band * pitches.block_height);
++               part.pHostPointer = (uint8_t *)regions[i].pHostPointer +
++                                   slice * pitches.slice_extent + row * pitches.row_extent;
++               VkResult ret = vn_CopyImageToMemory(device, &sub);
++               if (ret != VK_SUCCESS)
++                  return ret;
++            }
++         }
++         continue;
++      }
++
+       VkImageLayout src_layout = info->srcImageLayout;
+       if (VN_PRESENT_SRC_INTERNAL_LAYOUT != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR &&
+           src_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+          src_layout = VN_PRESENT_SRC_INTERNAL_LAYOUT;
+ 
+-      const VkCopyImageToMemoryInfoMESA local_info = {
++      VkCopyImageToMemoryInfoMESA local_info = {
+          .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO_MESA,
+          .flags = info->flags,
+          .srcImage = info->srcImage,
+@@ -189,14 +240,39 @@
+          .imageExtent = regions[i].imageExtent,
+       };
+ 
+-      /* We do per region copy here for the optimal performance via renderer
+-       * side in-place host pointer encoding: the temp alloc and memcpy to
+-       * reply shmem are both skipped. The flatten overhead is trivial as
+-       * compared to the host copy perf win.
++      /* The reply decoder writes the entire returned blob. For pitched
++       * copies, ask for packed texels and scatter only the addressed bytes
++       * so the application's row and slice padding survives.
+        */
++      const size_t packed_size = pitches.row_size * pitches.rows * pitches.slices;
++      const bool scatter = !raw_copy && packed_size != data_size;
++      void *destination = regions[i].pHostPointer;
++      void *reply = destination;
++      if (scatter) {
++         reply = malloc(packed_size);
++         if (!reply)
++            return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++         local_info.memoryRowLength = 0;
++         local_info.memoryImageHeight = 0;
++      }
++
+       VkResult ret = vn_call_vkCopyImageToMemoryMESA(
+-         dev->primary_ring, device, &local_info, data_size,
+-         regions[i].pHostPointer);
++         dev->primary_ring, device, &local_info,
++         scatter ? packed_size : data_size, reply);
++      if (scatter) {
++         if (ret == VK_SUCCESS) {
++            const uint8_t *packed = reply;
++            uint8_t *dst = destination;
++            for (size_t slice = 0; slice < pitches.slices; slice++) {
++               for (size_t row = 0; row < pitches.rows; row++) {
++                  memcpy(dst + slice * pitches.slice_extent + row * pitches.row_extent,
++                         packed, pitches.row_size);
++                  packed += pitches.row_size;
++               }
++            }
++         }
++         free(reply);
++      }
+       if (ret != VK_SUCCESS)
+          return vn_error(dev->instance, ret);
+    }
+@@ -212,9 +288,13 @@
+    const VkCopyMemoryToImageInfo *info = pCopyMemoryToImageInfo;
+    const VkMemoryToImageCopy *regions = info->pRegions;
+ 
+-   STACK_ARRAY(VkMemoryToImageCopyMESA, local_regions, info->regionCount);
++   VkImageLayout dst_layout = info->dstImageLayout;
++   if (VN_PRESENT_SRC_INTERNAL_LAYOUT != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR &&
++       dst_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
++      dst_layout = VN_PRESENT_SRC_INTERNAL_LAYOUT;
+ 
+    for (uint32_t i = 0; i < info->regionCount; i++) {
++      struct vn_host_copy_pitches pitches = { 0 };
+       const size_t data_size =
+          (info->flags & VK_HOST_IMAGE_COPY_MEMCPY)
+             ? vn_get_memcpy_size(device, info->dstImage,
+@@ -222,9 +302,38 @@
+             : vn_get_copy_size(info->dstImage, &regions[i].imageSubresource,
+                                regions[i].memoryRowLength,
+                                regions[i].memoryImageHeight,
+-                               regions[i].imageExtent);
++                               regions[i].imageExtent, &pitches);
+ 
+-      local_regions[i] = (VkMemoryToImageCopyMESA){
++      const size_t band = vn_host_copy_band_rows(&pitches);
++      if (band && pitches.row_size * pitches.rows * pitches.slices > (8u << 20) &&
++          (pitches.rows > band || pitches.slices > 1)) {
++         VkMemoryToImageCopy part = regions[i];
++         VkCopyMemoryToImageInfo sub = *info;
++         sub.regionCount = 1;
++         sub.pRegions = &part;
++         part.imageExtent.depth = 1;
++         part.imageSubresource.layerCount = 1;
++         const uint32_t depth = regions[i].imageExtent.depth;
++         for (size_t slice = 0; slice < pitches.slices; slice++) {
++            part.imageSubresource.baseArrayLayer =
++               regions[i].imageSubresource.baseArrayLayer + slice / depth;
++            part.imageOffset.z = regions[i].imageOffset.z + slice % depth;
++            for (size_t row = 0; row < pitches.rows; row += band) {
++               const size_t y = row * pitches.block_height;
++               part.imageOffset.y = regions[i].imageOffset.y + y;
++               part.imageExtent.height = MIN2(regions[i].imageExtent.height - y,
++                                              band * pitches.block_height);
++               part.pHostPointer = (const uint8_t *)regions[i].pHostPointer +
++                                   slice * pitches.slice_extent + row * pitches.row_extent;
++               VkResult ret = vn_CopyMemoryToImage(device, &sub);
++               if (ret != VK_SUCCESS)
++                  return ret;
++            }
++         }
++         continue;
++      }
++
++      VkMemoryToImageCopyMESA region = {
+          .sType = VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY_MESA,
+          .dataSize = data_size,
+          .pData = regions[i].pHostPointer,
+@@ -234,25 +343,44 @@
+          .imageOffset = regions[i].imageOffset,
+          .imageExtent = regions[i].imageExtent,
+       };
+-   }
+ 
+-   VkImageLayout dst_layout = info->dstImageLayout;
+-   if (VN_PRESENT_SRC_INTERNAL_LAYOUT != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR &&
+-       dst_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+-      dst_layout = VN_PRESENT_SRC_INTERNAL_LAYOUT;
++      /* Encode one region at a time. Sending every region's intervening
++       * rows and slices can make a small image exceed the ring allocation,
++       * and reads host bytes outside the requested texels.
++       */
++      const size_t packed_size = pitches.row_size * pitches.rows * pitches.slices;
++      uint8_t *packed = NULL;
++      if (!(info->flags & VK_HOST_IMAGE_COPY_MEMCPY) && packed_size != data_size) {
++         packed = malloc(packed_size);
++         if (!packed)
++            return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++         const uint8_t *src = regions[i].pHostPointer;
++         uint8_t *dst = packed;
++         for (size_t slice = 0; slice < pitches.slices; slice++) {
++            for (size_t row = 0; row < pitches.rows; row++) {
++               memcpy(dst, src + slice * pitches.slice_extent + row * pitches.row_extent,
++                      pitches.row_size);
++               dst += pitches.row_size;
++            }
++         }
++         region.memoryRowLength = 0;
++         region.memoryImageHeight = 0;
++         region.dataSize = packed_size;
++         region.pData = packed;
++      }
+ 
+-   const VkCopyMemoryToImageInfoMESA local_info = {
+-      .sType = VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_MESA,
+-      .flags = info->flags,
+-      .dstImage = info->dstImage,
+-      .dstImageLayout = dst_layout,
+-      .regionCount = info->regionCount,
+-      .pRegions = local_regions,
+-   };
++      const VkCopyMemoryToImageInfoMESA local_info = {
++         .sType = VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_MESA,
++         .flags = info->flags,
++         .dstImage = info->dstImage,
++         .dstImageLayout = dst_layout,
++         .regionCount = 1,
++         .pRegions = &region,
++      };
+ 
+-   vn_async_vkCopyMemoryToImageMESA(dev->primary_ring, device, &local_info);
++      vn_async_vkCopyMemoryToImageMESA(dev->primary_ring, device, &local_info);
++      free(packed);
++   }
+ 
+-   STACK_ARRAY_FINISH(local_regions);
+-
+    return VK_SUCCESS;
+ }
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -2227,8 +2227,10 @@
+       props->linearTilingFeatures &= allowed_ycbcr_feats;
+       props->optimalTilingFeatures &= allowed_ycbcr_feats;
+       if (props3) {
+-         props3->linearTilingFeatures &= allowed_ycbcr_feats;
+-         props3->optimalTilingFeatures &= allowed_ycbcr_feats;
++         const VkFormatFeatureFlags2 allowed =
++            allowed_ycbcr_feats | VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
++         props3->linearTilingFeatures &= allowed;
++         props3->optimalTilingFeatures &= allowed;
+       }
+       break;
+    default:

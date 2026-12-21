@@ -1,0 +1,2 @@
+dEQP-VK.wsi.headless.swapchain.simulate_oom.image_swapchain_create_info
+dEQP-VK.wsi.headless.swapchain.simulate_oom.image_swapchain_create_info_concurrent

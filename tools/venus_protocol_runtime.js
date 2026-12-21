@@ -1,11 +1,15 @@
 // (tools/venus_protocol_runtime.js, copied into venus_protocol.js)
 //
 // Venus's encoding: little endian, everything a multiple of 4 bytes; 64-bit
-// values (sizes, handles, VkDeviceSize, 64-bit flags) are numbers here, exact
-// below 2**53, except a ring's id (ring_id); arrays, strings and pointers
+// values such as sizes and handles are numbers here. Timeline values and
+// synchronization2 masks above the safe integer range are BigInts; a
+// ring's id uses a string. Arrays, strings and pointers
 // start with a 64-bit count (1 or 0 for a pointer to one value).
 
 const MAX_COUNT = 1 << 24;
+// Raw host image payloads count bytes, not decoded elements. A single
+// 4096 x 4096 RGBA8 transfer already needs 64 MiB.
+const MAX_IMAGE_COPY_BYTES = 128 << 20;
 
 /**
  * Reads a command stream
@@ -43,6 +47,12 @@ VenusReader.prototype.u64 = function()
     const at = this.take(8);
     return this.view.getUint32(at, true) + this.view.getUint32(at + 4, true) * 0x100000000;
 };
+VenusReader.prototype.u64_exact = function()
+{
+    const at = this.take(8);
+    const high = this.view.getUint32(at + 4, true);
+    return high < 0x200000 ? this.view.getUint32(at, true) + high * 0x100000000 : this.view.getBigUint64(at, true);
+};
 VenusReader.prototype.i64 = function()
 {
     const at = this.take(8);
@@ -63,11 +73,13 @@ VenusReader.prototype.ring_id = function()
     return this.view.getUint32(at + 4, true).toString(16).padStart(8, "0") + this.view.getUint32(at, true).toString(16).padStart(8, "0");
 };
 
-/** an array's size */
-VenusReader.prototype.size = function()
+/** an array's size
+ * @param {number=} limit
+ */
+VenusReader.prototype.size = function(limit = MAX_COUNT)
 {
     const n = this.u64();
-    if(n > MAX_COUNT) throw new Error("venus: array of " + n);
+    if(n > limit) throw new Error("venus: array of " + n);
     return n;
 };
 
@@ -107,6 +119,12 @@ VenusReader.prototype.u64s = function(n)
 {
     const out = new Array(n);
     for(let i = 0; i < n; i++) out[i] = this.u64();
+    return out;
+};
+VenusReader.prototype.u64_exacts = function(n)
+{
+    const out = new Array(n);
+    for(let i = 0; i < n; i++) out[i] = this.u64_exact();
     return out;
 };
 
@@ -167,6 +185,11 @@ VenusWriter.prototype.f64 = function(v) { const at = this.room(8); this.view.set
 VenusWriter.prototype.u64 = function(v)
 {
     const at = this.room(8);
+    if(typeof v === "bigint")
+    {
+        this.view.setBigUint64(at, v, true);
+        return;
+    }
     v = v || 0;
     // (~0ULL, VK_WHOLE_SIZE: 2**64 as a number)
     if(v >= 2 ** 64)

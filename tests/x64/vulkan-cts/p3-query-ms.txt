@@ -1,0 +1,16 @@
+dEQP-VK.glsl.texture_functions.query.texturesizems.isampler2dms_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.isampler2dms_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.isampler2dmsarray_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.isampler2dmsarray_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dms_fixed_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dms_fixed_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dms_float_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dms_float_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dmsarray_fixed_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dmsarray_fixed_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dmsarray_float_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.sampler2dmsarray_float_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.usampler2dms_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.usampler2dms_vertex
+dEQP-VK.glsl.texture_functions.query.texturesizems.usampler2dmsarray_fragment
+dEQP-VK.glsl.texture_functions.query.texturesizems.usampler2dmsarray_vertex

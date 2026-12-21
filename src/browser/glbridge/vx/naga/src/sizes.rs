@@ -24,6 +24,8 @@ const OP_COMPOSITE_EXTRACT: u32 = 81;
 const OP_IMAGE_QUERY_SIZE_LOD: u32 = 103;
 const OP_SHIFT_RIGHT_ARITHMETIC: u32 = 195;
 const GLSL_S_MAX: u32 = 42;
+const GLSL_U_CLAMP: u32 = 44;
+const GLSL_S_CLAMP: u32 = 45;
 const DIM_1D: u32 = 0;
 const DIM_3D: u32 = 2;
 
@@ -91,8 +93,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         },
     };
     let mut body: Vec<Vec<u32>> = Vec::new();
-    let mut zeros: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut ones: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut literals: BTreeMap<(u32, u32), u32> = constants.iter().map(|(&id, &literal)| (literal, id)).collect();
     for (i, w) in instructions.iter().enumerate() {
         if !queries.contains(&i) {
             body.push(w.to_vec());
@@ -108,28 +109,37 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
             Some(t) if op(t) == OP_TYPE_INT => (result_type, 1),
             _ => { body.push(w.to_vec()); continue; },
         };
-        let constant = |map: &mut BTreeMap<u32, u32>, value: u32, declarations: &mut Vec<Vec<u32>>, fresh: &mut dyn FnMut() -> u32| *map.entry(int).or_insert_with(|| {
-            let id = constants.iter().find(|(_, &(t, v))| t == int && v == value).map(|(&id, _)| id).unwrap_or_else(|| {
-                let id = fresh();
-                declarations.push(instruction(OP_CONSTANT, &[int, id, value]));
-                id
-            });
+        let Some(lod_type) = constants.get(&lod).map(|&(ty, _)| ty).or_else(|| defs.get(&lod).map(|w| w[1])) else {
+            body.push(w.to_vec());
+            continue;
+        };
+        let Some(&[_, _, 32, sign]) = types.get(&lod_type).copied().filter(|t| op(t) == OP_TYPE_INT) else {
+            body.push(w.to_vec());
+            continue;
+        };
+        let mut constant = |ty, value| *literals.entry((ty, value)).or_insert_with(|| {
+            let id = fresh();
+            declarations.push(instruction(OP_CONSTANT, &[ty, id, value]));
             id
         });
-        let zero = constant(&mut zeros, 0, &mut declarations, &mut fresh);
-        let one = constant(&mut ones, 1, &mut declarations, &mut fresh);
+        let zero = constant(lod_type, 0);
+        let last = constant(lod_type, 31);
+        let one = constant(int, 1);
+        let shift_lod = fresh();
+        let clamp = if sign == 0 { GLSL_U_CLAMP } else { GLSL_S_CLAMP };
+        body.push(instruction(OP_EXT_INST, &[lod_type, shift_lod, glsl, clamp, lod, zero, last]));
         let base = fresh();
         body.push(instruction(OP_IMAGE_QUERY_SIZE_LOD, &[result_type, base, image, zero]));
         let shift = |body: &mut Vec<Vec<u32>>, fresh: &mut dyn FnMut() -> u32, x: u32| {
             let (shifted, at_least) = (fresh(), fresh());
-            body.push(instruction(OP_SHIFT_RIGHT_ARITHMETIC, &[int, shifted, x, lod]));
+            body.push(instruction(OP_SHIFT_RIGHT_ARITHMETIC, &[int, shifted, x, shift_lod]));
             body.push(instruction(OP_EXT_INST, &[int, at_least, glsl, GLSL_S_MAX, shifted, one]));
             at_least
         };
         if count == 1 {
             // (a scalar's: the shifted value under the query's own id)
             let shifted = fresh();
-            body.push(instruction(OP_SHIFT_RIGHT_ARITHMETIC, &[int, shifted, base, lod]));
+            body.push(instruction(OP_SHIFT_RIGHT_ARITHMETIC, &[int, shifted, base, shift_lod]));
             body.push(instruction(OP_EXT_INST, &[int, result, glsl, GLSL_S_MAX, shifted, one]));
             continue;
         }

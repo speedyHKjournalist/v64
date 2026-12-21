@@ -1,0 +1,61 @@
+OpCapability Shader
+OpCapability GroupNonUniform
+OpCapability GroupNonUniformBallot
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %local %subgroup %subgroups %size %lane %data
+OpEntryPoint GLCompute %small "small" %local %subgroup %subgroups %size %lane %data
+OpExecutionMode %main LocalSize 4 2 1
+OpExecutionMode %small LocalSize 3 1 1
+OpDecorate %local BuiltIn LocalInvocationIndex
+OpDecorate %subgroup BuiltIn SubgroupId
+OpDecorate %subgroups BuiltIn NumSubgroups
+OpDecorate %size BuiltIn SubgroupSize
+OpDecorate %lane BuiltIn SubgroupLocalInvocationId
+OpDecorate %rows ArrayStride 16
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %block Block
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%v4 = OpTypeVector %u32 4
+%input = OpTypePointer Input %u32
+%local = OpVariable %input Input
+%subgroup = OpVariable %input Input
+%subgroups = OpVariable %input Input
+%size = OpVariable %input Input
+%lane = OpVariable %input Input
+%rows = OpTypeRuntimeArray %v4
+%block = OpTypeStruct %rows
+%storage = OpTypePointer StorageBuffer %block
+%row = OpTypePointer StorageBuffer %v4
+%data = OpVariable %storage StorageBuffer
+%zero = OpConstant %u32 0
+%scope = OpConstant %u32 3
+%shift = OpConstant %u32 17
+%write = OpFunction %void None %fn
+%write_start = OpLabel
+%i = OpLoad %u32 %local
+%j = OpLoad %u32 %subgroup
+%n = OpLoad %u32 %subgroups
+%width = OpLoad %u32 %size
+%source = OpLoad %u32 %lane
+%payload = OpIAdd %u32 %i %shift
+%value = OpGroupNonUniformBroadcast %u32 %scope %payload %source
+%first = OpGroupNonUniformBroadcastFirst %u32 %scope %value
+%result = OpCompositeConstruct %v4 %j %n %width %first
+%ptr = OpAccessChain %row %data %zero %i
+OpStore %ptr %result
+OpReturn
+OpFunctionEnd
+%main = OpFunction %void None %fn
+%main_start = OpLabel
+%main_call = OpFunctionCall %void %write
+OpReturn
+OpFunctionEnd
+%small = OpFunction %void None %fn
+%small_start = OpLabel
+%small_call = OpFunctionCall %void %write
+OpReturn
+OpFunctionEnd

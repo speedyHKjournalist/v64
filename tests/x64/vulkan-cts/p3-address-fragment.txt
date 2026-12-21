@@ -1,0 +1,17 @@
+dEQP-VK.binding_model.buffer_device_address.set0.depth2.baseubo.convertcheckuv2.store.multi.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set0.depth2.baseubo.load.store.single.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set0.depth2.baseubo.load.store.single.std140.frag_offset_nonzero
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.basessbo.load.nostore.multi.scalar.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.basessbo.load.store.single.scalar.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.basessbo.load.store.single.scalar.frag_offset_nonzero
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.baseubo.convertcheckuv2.nostore.multi.scalar.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.baseubo.convertcheckuv2.store.single.scalar.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.baseubo.convertcheckuv2.store.single.scalar.frag_offset_nonzero
+dEQP-VK.binding_model.buffer_device_address.set3.depth1.baseubo.convertuvec2.store.multi.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.basessbo.convertcheckuv2.store.multi.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.basessbo.convertuvec2.nostore.single.scalar.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.basessbo.convertuvec2.nostore.single.scalar.frag_offset_nonzero
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.basessbo.load.nostore.single.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.basessbo.load.nostore.single.std140.frag_offset_nonzero
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.baseubo.convertcheckuv2.nostore.single.std140.frag
+dEQP-VK.binding_model.buffer_device_address.set3.depth2.baseubo.convertcheckuv2.nostore.single.std140.frag_offset_nonzero

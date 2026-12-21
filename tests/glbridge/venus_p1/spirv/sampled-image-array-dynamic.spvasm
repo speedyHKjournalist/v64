@@ -1,0 +1,63 @@
+OpCapability Shader
+OpCapability SampledImageArrayDynamicIndexing
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %global %textures %selectors %output
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %global BuiltIn GlobalInvocationId
+OpDecorate %words ArrayStride 4
+OpDecorate %colors ArrayStride 16
+OpDecorate %input_block Block
+OpDecorate %output_block Block
+OpMemberDecorate %input_block 0 Offset 0
+OpMemberDecorate %output_block 0 Offset 0
+OpDecorate %textures DescriptorSet 0
+OpDecorate %textures Binding 0
+OpDecorate %selectors DescriptorSet 0
+OpDecorate %selectors Binding 1
+OpDecorate %selectors NonWritable
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 2
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%uvec3 = OpTypeVector %u32 3
+%fvec2 = OpTypeVector %f32 2
+%fvec4 = OpTypeVector %f32 4
+%zero = OpConstant %u32 0
+%three = OpConstant %u32 3
+%level = OpConstant %f32 0
+%u = OpConstant %f32 1.25
+%v = OpConstant %f32 0.5
+%uv = OpConstantComposite %fvec2 %u %v
+%image = OpTypeImage %f32 2D 0 0 0 1 Unknown
+%combined = OpTypeSampledImage %image
+%texture_array = OpTypeArray %combined %three
+%words = OpTypeRuntimeArray %u32
+%colors = OpTypeRuntimeArray %fvec4
+%input_block = OpTypeStruct %words
+%output_block = OpTypeStruct %colors
+%ptr_array = OpTypePointer UniformConstant %texture_array
+%ptr_sampled = OpTypePointer UniformConstant %combined
+%ptr_input = OpTypePointer StorageBuffer %input_block
+%ptr_output = OpTypePointer StorageBuffer %output_block
+%ptr_word = OpTypePointer StorageBuffer %u32
+%ptr_color = OpTypePointer StorageBuffer %fvec4
+%ptr_id = OpTypePointer Input %uvec3
+%textures = OpVariable %ptr_array UniformConstant
+%selectors = OpVariable %ptr_input StorageBuffer
+%output = OpVariable %ptr_output StorageBuffer
+%global = OpVariable %ptr_id Input
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%id = OpLoad %uvec3 %global
+%x = OpCompositeExtract %u32 %id 0
+%selector_ptr = OpAccessChain %ptr_word %selectors %zero %x
+%selector = OpLoad %u32 %selector_ptr
+%sample_ptr = OpAccessChain %ptr_sampled %textures %selector
+%sampler = OpLoad %combined %sample_ptr
+%color = OpImageSampleExplicitLod %fvec4 %sampler %uv Lod %level
+%out = OpAccessChain %ptr_color %output %zero %x
+OpStore %out %color
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,5 @@
+dEQP-VK.api.driver_properties.conformance_version
+dEQP-VK.api.driver_properties.driver_id_match
+dEQP-VK.api.driver_properties.info_zero_terminated
+dEQP-VK.api.driver_properties.name_is_not_empty
+dEQP-VK.api.driver_properties.name_zero_terminated

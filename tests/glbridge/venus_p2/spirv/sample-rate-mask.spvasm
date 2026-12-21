@@ -1,0 +1,57 @@
+; The red channel identifies the lowest covered sample and green counts covered
+; samples after resolve. The shader uses neither SampleId nor sample-qualified IO.
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %incoming %outgoing %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %incoming BuiltIn SampleMask
+OpDecorate %outgoing BuiltIn SampleMask
+OpDecorate %color Location 0
+OpDecorate %params Block
+OpMemberDecorate %params 0 Offset 0
+OpMemberDecorate %params 1 Offset 4
+%void = OpTypeVoid
+%entry = OpTypeFunction %void
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%vec4 = OpTypeVector %float 4
+%zero = OpConstant %uint 0
+%one = OpConstant %uint 1
+%zero_f = OpConstant %float 0
+%one_f = OpConstant %float 1
+%eighth = OpConstant %float 0.125
+%masks = OpTypeArray %int %one
+%params = OpTypeStruct %int %float
+%in_mask = OpTypePointer Input %masks
+%out_mask = OpTypePointer Output %masks
+%in_int = OpTypePointer Input %int
+%out_int = OpTypePointer Output %int
+%out_vec4 = OpTypePointer Output %vec4
+%push = OpTypePointer PushConstant %params
+%push_int = OpTypePointer PushConstant %int
+%push_float = OpTypePointer PushConstant %float
+%incoming = OpVariable %in_mask Input
+%outgoing = OpVariable %out_mask Output
+%color = OpVariable %out_vec4 Output
+%args = OpVariable %push PushConstant
+%main = OpFunction %void None %entry
+%body = OpLabel
+%input_ptr = OpAccessChain %in_int %incoming %zero
+%mask = OpLoad %int %input_ptr
+%sample = OpExtInst %int %glsl FindILsb %mask
+%sample_u = OpBitcast %uint %sample
+%bit = OpShiftLeftLogical %uint %one %sample_u
+%as_float = OpConvertUToF %float %bit
+%red = OpFMul %float %as_float %eighth
+%alpha_ptr = OpAccessChain %push_float %args %one
+%alpha = OpLoad %float %alpha_ptr
+%rgba = OpCompositeConstruct %vec4 %red %one_f %zero_f %alpha
+OpStore %color %rgba
+%output_ptr = OpAccessChain %out_int %outgoing %zero
+%write_ptr = OpAccessChain %push_int %args %zero
+%write_mask = OpLoad %int %write_ptr
+OpStore %output_ptr %write_mask
+OpReturn
+OpFunctionEnd

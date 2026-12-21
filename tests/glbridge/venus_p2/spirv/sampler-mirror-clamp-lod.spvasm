@@ -1,0 +1,48 @@
+; The first 2x2 quad crosses zero and should sample mip 1. The next quad stays
+; inside the normalized interval with a smaller derivative, sampling mip 0.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %position %color
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %position BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %sampler DescriptorSet 0
+OpDecorate %sampler Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%float = OpTypeFloat 32
+%vec2 = OpTypeVector %float 2
+%vec4 = OpTypeVector %float 4
+%one = OpConstant %float 1
+%two = OpConstant %float 2
+%start = OpConstant %float 2.5
+%step = OpConstant %float 0.0625
+%slope = OpConstant %float 0.9
+%u = OpConstant %float 0.375
+%v = OpConstant %float 0.125
+%texture = OpTypeImage %float 2D 0 0 0 1 Unknown
+%sampled = OpTypeSampledImage %texture
+%in_ptr = OpTypePointer Input %vec4
+%out_ptr = OpTypePointer Output %vec4
+%sampled_ptr = OpTypePointer UniformConstant %sampled
+%position = OpVariable %in_ptr Input
+%color = OpVariable %out_ptr Output
+%sampler = OpVariable %sampled_ptr UniformConstant
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%p = OpLoad %vec4 %position
+%x = OpCompositeExtract %float %p 0
+%first = OpFOrdLessThan %bool %x %two
+%first_x = OpFSub %float %x %one
+%crossing = OpFMul %float %first_x %slope
+%next_x = OpFSub %float %x %start
+%next_shift = OpFMul %float %next_x %step
+%regular = OpFAdd %float %next_shift %u
+%s = OpSelect %float %first %crossing %regular
+%uv = OpCompositeConstruct %vec2 %s %v
+%source = OpLoad %sampled %sampler
+%rgba = OpImageSampleImplicitLod %vec4 %source %uv
+OpStore %color %rgba
+OpReturn
+OpFunctionEnd

@@ -1,0 +1,8 @@
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.storage_buffer.readwrite.no_fmt_qual.len_12.samples_1.1d.comp
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.volatile.storage_buffer.readwrite.no_fmt_qual.len_31.samples_1.1d.comp
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.uniform_buffer.no_fmt_qual.len_12.samples_1.1d.comp
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.uniform_buffer.no_fmt_qual.len_12.samples_1.1d.frag
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.uniform_buffer.no_fmt_qual.len_31.samples_1.1d.frag
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.storage_buffer.readwrite.no_fmt_qual.null_descriptor.samples_1.1d.comp
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.storage_buffer_dynamic.readonly.no_fmt_qual.null_descriptor.samples_1.1d.comp
+dEQP-VK.robustness.robustness2.bind.notemplate.r32ui.dontunroll.nonvolatile.uniform_buffer.no_fmt_qual.null_descriptor.samples_1.1d.comp

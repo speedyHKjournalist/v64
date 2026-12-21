@@ -1,0 +1,7 @@
+dEQP-VK.spirv_assembly.instruction.compute.mul_extended.signed_16bit
+dEQP-VK.spirv_assembly.instruction.compute.mul_extended.signed_8bit
+dEQP-VK.spirv_assembly.instruction.compute.mul_extended.unsigned_16bit
+dEQP-VK.spirv_assembly.instruction.compute.mul_extended.unsigned_8bit
+dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.sconvert
+dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.shiftrightarithmetic_i16
+dEQP-VK.spirv_assembly.instruction.compute.opspecconstantop.shiftrightarithmetic_i8

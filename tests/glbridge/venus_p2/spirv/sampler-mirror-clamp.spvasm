@@ -1,0 +1,62 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %invocation
+OpExecutionMode %main LocalSize 8 1 1
+OpDecorate %invocation BuiltIn GlobalInvocationId
+OpDecorate %combined DescriptorSet 0
+OpDecorate %combined Binding 0
+OpDecorate %image DescriptorSet 0
+OpDecorate %image Binding 1
+OpDecorate %sampler DescriptorSet 0
+OpDecorate %sampler Binding 2
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 3
+OpDecorate %input DescriptorSet 0
+OpDecorate %input Binding 4
+OpDecorate %values ArrayStride 16
+OpDecorate %buffer Block
+OpMemberDecorate %buffer 0 Offset 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%float = OpTypeFloat 32
+%vec2 = OpTypeVector %float 2
+%vec4 = OpTypeVector %float 4
+%id = OpTypeVector %uint 3
+%zero = OpConstant %uint 0
+%texture = OpTypeImage %float 2D 0 0 0 1 Unknown
+%sampler_type = OpTypeSampler
+%sampled_type = OpTypeSampledImage %texture
+%values = OpTypeRuntimeArray %vec4
+%buffer = OpTypeStruct %values
+%id_ptr = OpTypePointer Input %id
+%combined_ptr = OpTypePointer UniformConstant %sampled_type
+%image_ptr = OpTypePointer UniformConstant %texture
+%sampler_ptr = OpTypePointer UniformConstant %sampler_type
+%buffer_ptr = OpTypePointer StorageBuffer %buffer
+%value_ptr = OpTypePointer StorageBuffer %vec4
+%invocation = OpVariable %id_ptr Input
+%combined = OpVariable %combined_ptr UniformConstant
+%image = OpVariable %image_ptr UniformConstant
+%sampler = OpVariable %sampler_ptr UniformConstant
+%output = OpVariable %buffer_ptr StorageBuffer
+%input = OpVariable %buffer_ptr StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%gid = OpLoad %id %invocation
+%i = OpCompositeExtract %uint %gid 0
+%query_ptr = OpAccessChain %value_ptr %input %zero %i
+%query = OpLoad %vec4 %query_ptr
+%uv = OpVectorShuffle %vec2 %query %query 0 1
+%lod = OpCompositeExtract %float %query 2
+%both = OpLoad %sampled_type %combined
+%tex = OpLoad %texture %image
+%samp = OpLoad %sampler_type %sampler
+%separate = OpSampledImage %sampled_type %tex %samp
+%first = OpImageSampleExplicitLod %vec4 %both %uv Lod %lod
+%second = OpImageSampleExplicitLod %vec4 %separate %uv Lod %lod
+%result = OpVectorShuffle %vec4 %first %second 0 1 4 5
+%out = OpAccessChain %value_ptr %output %zero %i
+OpStore %out %result
+OpReturn
+OpFunctionEnd

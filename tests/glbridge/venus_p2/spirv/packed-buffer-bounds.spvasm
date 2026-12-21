@@ -1,0 +1,53 @@
+OpCapability Shader
+OpCapability StorageBuffer16BitAccess
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %lane %data %result
+OpExecutionMode %main LocalSize 4 1 1
+OpDecorate %lane BuiltIn LocalInvocationIndex
+OpDecorate %elements ArrayStride 2
+OpDecorate %data_block Block
+OpMemberDecorate %data_block 0 Offset 0
+OpMemberDecorate %data_block 1 Offset 4
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+OpDecorate %indices ArrayStride 4
+OpDecorate %output_block Block
+OpMemberDecorate %output_block 0 Offset 0
+OpMemberDecorate %output_block 1 Offset 16
+OpDecorate %result DescriptorSet 0
+OpDecorate %result Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%u16 = OpTypeInt 16 0
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%four = OpConstant %u32 4
+%new_base = OpConstant %u32 13107
+%elements = OpTypeRuntimeArray %u16
+%data_block = OpTypeStruct %u32 %elements
+%indices = OpTypeArray %u32 %four
+%output_block = OpTypeStruct %indices %indices
+%ptr_input = OpTypePointer Input %u32
+%ptr_data = OpTypePointer StorageBuffer %data_block
+%ptr_output = OpTypePointer StorageBuffer %output_block
+%ptr_u16 = OpTypePointer StorageBuffer %u16
+%ptr_u32 = OpTypePointer StorageBuffer %u32
+%lane = OpVariable %ptr_input Input
+%data = OpVariable %ptr_data StorageBuffer
+%result = OpVariable %ptr_output StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%i = OpLoad %u32 %lane
+%ix_ptr = OpAccessChain %ptr_u32 %result %zero %i
+%index = OpLoad %u32 %ix_ptr
+%element = OpAccessChain %ptr_u16 %data %one %index
+%old = OpLoad %u16 %element
+%observed = OpUConvert %u32 %old
+%observed_ptr = OpAccessChain %ptr_u32 %result %one %i
+OpStore %observed_ptr %observed
+%updated = OpIAdd %u32 %new_base %i
+%new = OpUConvert %u16 %updated
+OpStore %element %new
+OpReturn
+OpFunctionEnd

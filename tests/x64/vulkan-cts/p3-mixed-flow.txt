@@ -1,0 +1,3 @@
+dEQP-VK.glsl.functions.control_flow.mixed_return_break_continue_compute
+dEQP-VK.glsl.functions.control_flow.mixed_return_break_continue_fragment
+dEQP-VK.glsl.functions.control_flow.mixed_return_break_continue_vertex

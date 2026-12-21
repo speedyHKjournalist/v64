@@ -1,0 +1,12 @@
+dEQP-VK.ubo.instance_array_basic_type.scalar.int16_t.both
+dEQP-VK.ubo.instance_array_basic_type.scalar.int16_t.fragment
+dEQP-VK.ubo.instance_array_basic_type.scalar.int16_t.vertex
+dEQP-VK.ubo.instance_array_basic_type.std140.int16_t.both
+dEQP-VK.ubo.instance_array_basic_type.std140.int16_t.fragment
+dEQP-VK.ubo.instance_array_basic_type.std140.int16_t.vertex
+dEQP-VK.ubo.instance_array_basic_type.std430.int16_t.both
+dEQP-VK.ubo.instance_array_basic_type.std430.int16_t.fragment
+dEQP-VK.ubo.instance_array_basic_type.std430.int16_t.vertex
+dEQP-VK.ubo.single_basic_type.std430.int16_t.both
+dEQP-VK.ubo.single_basic_type.std430.int16_t.fragment
+dEQP-VK.ubo.single_basic_type.std430.int16_t.vertex

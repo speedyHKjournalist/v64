@@ -1,0 +1,8 @@
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.sampler_bias
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.sampler_bias_compute
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.sampler_minlod
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.sampler_minlod_compute
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.shader_bias
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.shader_bias_compute
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.shader_lod
+dEQP-VK.pipeline.monolithic.sampler.max_sampler_lod_bias.shader_lod_compute

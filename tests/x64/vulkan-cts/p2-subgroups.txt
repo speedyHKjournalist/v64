@@ -1,0 +1,10 @@
+dEQP-VK.subgroups.basic.compute.subgroupbarrier
+dEQP-VK.subgroups.basic.compute.subgroupelect
+dEQP-VK.subgroups.basic.compute.subgroupmemorybarrier
+dEQP-VK.subgroups.basic.compute.subgroupmemorybarrierbuffer
+dEQP-VK.subgroups.basic.compute.subgroupmemorybarrierimage
+dEQP-VK.subgroups.basic.compute.subgroupmemorybarriershared
+dEQP-VK.subgroups.builtin_var.compute.numsubgroups
+dEQP-VK.subgroups.builtin_var.compute.subgroupid
+dEQP-VK.subgroups.builtin_var.compute.subgroupinvocationid_compute
+dEQP-VK.subgroups.builtin_var.compute.subgroupsize_compute

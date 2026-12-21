@@ -1,0 +1,16 @@
+dEQP-VK.spirv_assembly.instruction.compute.opsource.empty_filename
+dEQP-VK.spirv_assembly.instruction.compute.opsource.empty_source_before_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.empty_source_code
+dEQP-VK.spirv_assembly.instruction.compute.opsource.empty_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.long_source_code
+dEQP-VK.spirv_assembly.instruction.compute.opsource.long_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.multi_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.normal_filename
+dEQP-VK.spirv_assembly.instruction.compute.opsource.normal_source_code
+dEQP-VK.spirv_assembly.instruction.compute.opsource.normal_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.unknown_source
+dEQP-VK.spirv_assembly.instruction.compute.opsource.utf8_source_code
+dEQP-VK.spirv_assembly.instruction.compute.opsource.utf8_sourcecontinued
+dEQP-VK.spirv_assembly.instruction.compute.opsource.wrong_source
+dEQP-VK.spirv_assembly.instruction.compute.variable_pointers.nullptr_compute.opselect_null_or_valid_ptr
+dEQP-VK.spirv_assembly.instruction.compute.variable_pointers.nullptr_compute.opvariable_initialized_null

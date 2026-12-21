@@ -1,0 +1,12 @@
+dEQP-VK.pipeline.monolithic.depth.depth_only.dynamic_rendering_postpass
+dEQP-VK.pipeline.monolithic.depth.depth_only.dynamic_rendering_postpass_add_view_index
+dEQP-VK.pipeline.monolithic.depth.depth_only.dynamic_rendering_prepass
+dEQP-VK.pipeline.monolithic.depth.depth_only.dynamic_rendering_prepass_add_view_index
+dEQP-VK.pipeline.monolithic.depth.depth_only.separate_render_passes_postpass
+dEQP-VK.pipeline.monolithic.depth.depth_only.separate_render_passes_postpass_add_view_index
+dEQP-VK.pipeline.monolithic.depth.depth_only.separate_render_passes_prepass
+dEQP-VK.pipeline.monolithic.depth.depth_only.separate_render_passes_prepass_add_view_index
+dEQP-VK.pipeline.monolithic.depth.depth_only.subpasses_postpass
+dEQP-VK.pipeline.monolithic.depth.depth_only.subpasses_postpass_add_view_index
+dEQP-VK.pipeline.monolithic.depth.depth_only.subpasses_prepass
+dEQP-VK.pipeline.monolithic.depth.depth_only.subpasses_prepass_add_view_index

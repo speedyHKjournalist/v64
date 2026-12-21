@@ -1,0 +1,36 @@
+#version 450
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+
+layout(local_size_x = 1) in;
+struct Payload { uint sequence; int checksum; };
+layout(set = 0, binding = 0, std430) buffer Data {
+    int flag;
+    int minimum;
+    Payload source;
+    Payload payload;
+    uvec2 observations[4];
+} data;
+
+void main()
+{
+    uint invocation = gl_GlobalInvocationID.x;
+    if(invocation == 0u)
+    {
+        // The SPIR-V fixture expresses this assignment as OpCopyMemory.
+        data.payload = data.source;
+        int previousMinimum = atomicMin(data.minimum, -19, gl_ScopeDevice,
+            gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible);
+        int old = atomicCompSwap(data.flag, 0, -1, gl_ScopeDevice,
+            gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible,
+            gl_StorageSemanticsBuffer, gl_SemanticsAcquire | gl_SemanticsMakeVisible);
+        data.observations[0] = uvec2(uint(old), uint(previousMinimum));
+    }
+    else
+    {
+        int old = atomicCompSwap(data.flag, -2, -3, gl_ScopeDevice,
+            gl_StorageSemanticsBuffer, gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible,
+            gl_StorageSemanticsBuffer, gl_SemanticsAcquire | gl_SemanticsMakeVisible);
+        data.observations[invocation] = old == -1 ? uvec2(data.payload.sequence, uint(data.payload.checksum)) : uvec2(0u);
+    }
+}

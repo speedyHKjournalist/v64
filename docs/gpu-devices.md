@@ -16,7 +16,7 @@ to measure is in [profiling.md](perf/profiling.md).
 | Windows 8.1 x64 | virtio-gpu | viogpudo (virtio-win 0.1.240, w8.1, test signed) | 2D, EDID, cursor, live resolution changes |
 | Linux x86_64 (Alpine) | SVGA II | vmwgfx + Mesa svga | OpenGL 4.3 core (SM5), GLES 3.1, KMS |
 | Linux x86_64 (Alpine) | virtio-gpu | virtio_gpu + Mesa virgl (Mesa 25.2) | OpenGL 4.3 core/compat, GLES 3.1, persistent buffer mappings; without virgl (`2d-blob`), scanouts from guest blobs |
-| Linux x86_64 (Alpine) | virtio-gpu (level `venus`) | virtio_gpu + Mesa venus (Mesa 26.1) | Vulkan 1.1: vulkaninfo, transfers, synchronization, mapped memory, graphics, compute, queries, dynamic rendering (`vktest`: same results as lavapipe), vkcube on weston, snapshots |
+| Linux x86_64 (Alpine) | virtio-gpu (level `venus`) | virtio_gpu + Mesa venus (Mesa 26.1) | Vulkan 1.1 by default, [qualified Vulkan 1.4](#qualified-venus-14) on the pinned headless path. Vulkaninfo, transfers, synchronization, mapped memory, graphics, compute, queries, dynamic rendering (`vktest`: same results as lavapipe), vkcube on weston, snapshots |
 | Android 16 arm64 (Cuttlefish's official image) | virtio-gpu (level `gfxstream`) | the image's own: gfxstream's `vulkan.ranchu`, ANGLE, the ranchu HWC | Vulkan 1.1, OpenGL ES 3.0 through ANGLE, SurfaceFlinger composing on the GPU, the A9 scenario, snapshots ([gfxstream](#gfxstream)) |
 
 ## Configuration
@@ -787,7 +787,7 @@ are virtio-gpu's.
 | `virgl43` | as `virgl` | VIRGL, VIRGL2 for GLSL 430 | none | OpenGL 4.3 core/compat, GLES 3.1 |
 | `virgl43-blob` | `virgl43`'s, `RESOURCE_BLOB` and `CONTEXT_INIT` | as `virgl43` | none | as `virgl43`, with guest blobs |
 | `virgl43-hostmem` | as `virgl43-blob` | `virgl43`'s and `VIRGL_CAP_ARB_BUFFER_STORAGE` | 64 MiB | as `virgl43`, and `ARB_buffer_storage` |
-| `venus` | as `virgl43-blob` | `virgl43-hostmem`'s and VENUS (4) | 128 MiB | as `virgl43-hostmem`, and Vulkan 1.1 ([Venus](#venus-vulkan)) |
+| `venus` | as `virgl43-blob` | `virgl43-hostmem`'s and VENUS (4) | 128 MiB | as `virgl43-hostmem`, and Vulkan 1.1 by default ([Venus](#venus-vulkan)), 240 MiB for [qualified 1.4](#qualified-venus-14) |
 | `gfxstream` | as `virgl43-blob` | GFXSTREAM_VULKAN (3) and GFXSTREAM_COMPOSER (9) only | 256 MiB | Vulkan 1.1 for gfxstream's guest driver, Android's official images; no virgl contexts ([gfxstream](#gfxstream)) |
 
 As on SVGA, a level's features and capsets never change: OpenGL 4.3 came as
@@ -922,7 +922,7 @@ keeps the Vulkan objects and answers.
   (a 4 KiB limit refused the blobs there, and hardware bitmaps came back
   null).
 - **Vulkan model** (`venus_vk.js` and `venus_vk_*.js`): instance and physical
-  device queries from `venus_device_info.js`. The device reports Vulkan 1.1,
+  device queries from `venus_device_info.js`. The default device reports Vulkan 1.1,
   the lowest renderer version Mesa's venus driver accepts
   (`VN_MIN_RENDERER_VERSION`), and declares only what WebGPU's guaranteed
   limits and formats back. The model keeps devices, queues, memory, buffers,
@@ -1384,7 +1384,7 @@ What the drivers make of the levels (observed in guest runs):
 | `virgl` | OpenGL 3.3 core/compat, GLES 3.0 (Mesa's virgl) |
 | `virgl43`, `virgl43-blob` | OpenGL 4.3 core/compat, GLES 3.1 |
 | `virgl43-hostmem` | The same with `ARB_buffer_storage` |
-| `venus` | The same, and Vulkan 1.1 (Mesa's venus) |
+| `venus` | The same, and Mesa Venus 1.1 or [qualified 1.4](#qualified-venus-14) |
 
 Windows 8.1's viogpudo is 2D only and was run at `2d` and `2d-blob`.
 
@@ -2210,3 +2210,23 @@ them. Smaller gaps are listed in [gpu-deviations.md](gpu-deviations.md#not-done)
     ([glbridge.md](glbridge.md)), which work with any `graphics_adapter`.
   - glmark2 (Alpine 3.24 has no package; it needs its own download), Unigine
     Heaven and 3DMark 11 (D3D11 workloads, separate downloads).
+
+
+### Qualified Venus 1.4
+
+The installed x86-64 Alpine runner automatically selects 1.4.0 when supplied
+with the qualified Mesa Venus ICD and the exact tested boot image, emulator,
+2 GiB RAM, renderer assets and WebGPU device. The fingerprints cover Chrome
+159.0.8154.108, macOS 27.3 build 26C62, Apple M1 Pro Metal, enabled features
+and limits. The selected model is checked again before guest execution.
+Explicit experiment flags override automatic selection. A missing ICD or a
+different fingerprint keeps the ordinary 1.1 profile. Other launchers and
+Android gfxstream retain their existing defaults.
+
+The 1.4 profile includes maintenance5/6, push descriptors, dynamic rendering
+local read, host image copy, uint8 indices, single-lane subgroups and basic
+Bresenham lines. Geometry and tessellation shaders, stippled Bresenham and
+16-bit shader stage I/O remain disabled. The tested ICD exposes headless WSI.
+No native window system or display output is qualified by this result.
+See the [release checks](../tests/acceptance/venus/README.md#p4-linux-release-checks)
+and [profile record](../tests/acceptance/venus/p4-progress.json).

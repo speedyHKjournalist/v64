@@ -1,0 +1,4 @@
+dEQP-VK.glsl.builtin.precision.inverse.highp.mat2
+dEQP-VK.glsl.builtin.precision.inverse.highp.mat3
+dEQP-VK.glsl.builtin.precision.inverse.highp.mat4
+dEQP-VK.glsl.builtin.precision.inverse.mediump.mat2

@@ -1,0 +1,4 @@
+dEQP-VK.memory.mapping.dedicated_alloc.buffer.full.257.flush_map2
+dEQP-VK.memory.mapping.dedicated_alloc.buffer.full.257.invalidate_map2
+dEQP-VK.memory.mapping.dedicated_alloc.buffer.full.257.remap_map2
+dEQP-VK.memory.mapping.dedicated_alloc.buffer.full.257.simple_map2

@@ -1,0 +1,1 @@
+dEQP-VK.memory.requirements.create_info.image.regular_tiling_optimal

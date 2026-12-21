@@ -1,0 +1,7 @@
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.compex
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.iadd
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.idec
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.iinc
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.isub
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.load
+dEQP-VK.spirv_assembly.instruction.compute.opatomic_storage_buffer_volatile.store

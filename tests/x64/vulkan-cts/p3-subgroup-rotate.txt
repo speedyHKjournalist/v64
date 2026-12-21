@@ -1,0 +1,12 @@
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_bool_constant
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_bool_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_ivec4_constant
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_ivec4_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_uint_constant
+dEQP-VK.subgroups.shuffle.compute.subgroupclusteredrotate_uint_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_bool_constant
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_bool_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_ivec4_constant
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_ivec4_dynamically_uniform
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uint_constant
+dEQP-VK.subgroups.shuffle.compute.subgrouprotate_uint_dynamically_uniform

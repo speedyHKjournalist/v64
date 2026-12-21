@@ -1,0 +1,6 @@
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.no_output_write
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.no_output_write_before_terminate
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.no_ssbo_store
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.ssbo_store_before_terminate
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.no_ssbo_atomic
+dEQP-VK.spirv_assembly.instruction.terminate_invocation.terminate.terminate_loop

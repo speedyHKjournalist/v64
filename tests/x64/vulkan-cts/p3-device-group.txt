@@ -1,0 +1,3 @@
+dEQP-VK.compute.pipeline.device_group.device_index
+dEQP-VK.compute.pipeline.device_group.dispatch_base
+dEQP-VK.compute.pipeline.device_group.dispatch_base_maintenance5

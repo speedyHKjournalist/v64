@@ -1,0 +1,4 @@
+dEQP-VK.memory.pipeline_barrier.compute.host_write_storage_image.1024
+dEQP-VK.memory.pipeline_barrier.compute.host_write_storage_image.1048576
+dEQP-VK.memory.pipeline_barrier.compute.host_write_storage_image.65536
+dEQP-VK.memory.pipeline_barrier.compute.host_write_storage_image.8192

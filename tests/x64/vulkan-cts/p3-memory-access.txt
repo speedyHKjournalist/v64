@@ -1,0 +1,6 @@
+dEQP-VK.memory.concurrent_access.shader_and_host
+dEQP-VK.memory.mapping.dedicated_alloc.image.full.4087.flush
+dEQP-VK.memory.pipeline_barrier.graphics.transfer_dst_storage_buffer.1024
+dEQP-VK.memory.pipeline_barrier.graphics.transfer_dst_storage_buffer.1048576
+dEQP-VK.memory.pipeline_barrier.graphics.transfer_dst_storage_buffer.65536
+dEQP-VK.memory.pipeline_barrier.graphics.transfer_dst_storage_buffer.8192

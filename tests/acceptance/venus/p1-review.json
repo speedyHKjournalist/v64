@@ -1,0 +1,264 @@
+{
+  "stage": "P1",
+  "date": "2026-12-06",
+  "baseCommit": "3b1f3c774380",
+  "caseOverrides": {
+    "shaders.int8-storage": "emulated",
+    "shaders.int8-arithmetic": "emulated",
+    "shaders.int16-storage": "emulated",
+    "shaders.int16-arithmetic": "emulated",
+    "shaders.scalar-block-layout": "emulated",
+    "shaders.variable-pointers": "emulated",
+    "shaders.subgroup-rotate": "emulated",
+    "shaders.subgroup-clustered": "emulated",
+    "shaders.vulkan-device-scope-bounded-loop": "emulated",
+    "shaders.vulkan-device-scope-control-barrier": "emulated",
+    "shaders.vulkan-device-scope-fragment-phased": "emulated",
+    "bindings.tiled-array-views": "emulated",
+    "bindings.vx-descriptor-mapping": "emulated",
+    "bindings.vx-compact-descriptor-mapping": "emulated",
+    "bindings.vx-descriptor-mapping-uniform-bank": "emulated",
+    "bindings.vx-runtime-buffer-descriptor-indexing": "emulated",
+    "bindings.vx-mapped-int8-storage": "emulated",
+    "bindings.vx-descriptor-storage-limit": "blocked",
+    "graphics.host-image-copy-venus": "emulated",
+    "bindings.vx-large-descriptor-mapping": "emulated",
+    "shaders.sampled-image-array-dynamic": "emulated"
+  },
+  "decision": "Pass the P1 prototype gate for the two recorded Chrome WebGPU configurations. Proceed to P2.",
+  "publicVenusApi": "1.1.0",
+  "image": "../retro-gaming-site/linux/alpine-virt-3.24-x86_64.img",
+  "imageRecord": "p0-baseline.json",
+  "cts": {
+    "tag": "vulkan-cts-1.4.7.1",
+    "sourceCommit": "0d18b347943e5e843529a05c95220e27fe30c538",
+    "caseList": "tests/x64/vulkan-cts/p1-memory-model.txt",
+    "binarySha256": "951a733bb2cb731fe2257ab1c19af3ec3ac7b98215d88d0ea95852d12e8fba40"
+  },
+  "criteria": {
+    "descriptors": "Fragment shader reads from all seven sets in one draw, 15 UBOs, eight writable SSBOs, combined image/sampler and 256 push bytes. A second draw rebinds set 6 and updates bytes 252-255. Separate guest compute check uses two dispatches and compares 32 words on each ICD.",
+    "indexingAndArrays": "16 separately bound single-mip R32_UINT 2048-layer views, runtime selection and update, 320 texels. Separate boundary sampling, copy and attachment cases. Dynamic fixed UBO/SSBO arrays and explicit-LOD sampled image selection.",
+    "shaders": "Actual SPIR-V lowering and readback of 8/16-bit storage and arithmetic, scalar layout, variable pointers, rotate and clustered. Mapped set 6 narrow stores preserve all adjacent bytes.",
+    "addressesAndOrdering": "Physical pointer arithmetic with low-word carry reaches two real guest allocations over three submissions including full VM save/restore. Four upstream compute CTS cases, bounded loop and singleton control barrier, explicitly ordered fragment passes with reversed-pass control.",
+    "graphics": "Single-sample color local read and attachment remap, Bresenham coverage, large points, sample-rate shading and four texel buffer formats compared to expected pixels or bytes.",
+    "hostCopyOrTransfer": "Choose a distinct transfer-only family. Verify wait-before-signal, independent graphics progress, timeline and binary semaphore handoffs, fence and payload guards. Opt-in host-copy logs row and layer padding separately."
+  },
+  "scope": [
+    "Per-feature experiments run separately. Full Vulkan 1.4 capability negotiation and combined feature coverage belong to P2/P3. Full CTS and 3DMark06 remain pending.",
+    "Fifteen 64 KiB UBOs plus eight writable SSBOs require nine fragment storage slots with this implementation. An eight-slot device is outside that validated combination. Render-pass suspension with active queries, discard/resolve and overlapping writes to packed UBOs needs further work.",
+    "Tiled arrays are single-mip unfiltered integer fetches in the recorded extent. Full image dimensions, filtered views and format combinations require additional implementations.",
+    "Buffer addresses cover aligned u32 compute accesses, at most two addressed allocations per device and disjoint ordinary descriptor bindings. Serial compute, limited loop/control-barrier support and two ordered fragment passes cover only the listed memory-model programs.",
+    "Host-copy byte preservation differs across guest drivers. The reviewed queue alternative satisfies the P1 transfer prototype."
+  ],
+  "retainedDiagnostics": {
+    "bindings.uniform-storage-pressure": "The first per-UBO spill strategy exceeds the adapter limit. Packed UBO/push banks are exercised by bindings.vx-descriptor-mapping and bindings.vx-large-descriptor-mapping.",
+    "bindings.vx-descriptor-storage-limit": "Eight physical storage slots and 64 KiB uniform binding capacity reject the all-large case. The two target adapters expose ten and the positive case requests nine.",
+    "shaders.buffer-device-address": "Default unmodified VX translation rejects physical pointers. The guest address profile lowers this shader before VX and verifies it across VM restore.",
+    "shaders.vulkan-memory-model": "Default translation loses acquire/release. The experimental ordered compute path is exercised by the real guest CTS runner.",
+    "graphics.host-image-copy": "The default device correctly rejects the optional feature. The selected P1 implementation uses a second independent queue family."
+  },
+  "runs": {
+    "metal": {
+      "browser": "158.0.8127.108",
+      "platform": "macOS 27.2.1",
+      "browserReport": "build/venus-p1/metal.json",
+      "browserReportSha256": "740619baa2e9a120ebe1d5307e0fe03eb6d9a3826fa82e24a10be98a8022ea86",
+      "probeCounts": {
+        "emulated": 35,
+        "blocked": 5,
+        "native": 3
+      },
+      "storageBindings": {
+        "adapter": 10,
+        "largeCaseRequested": 9,
+        "strictControl": 8
+      },
+      "guest": {
+        "baseline": {
+          "report": "build/venus-p1/review/metal/baseline/baseline.json",
+          "sha256": "f7420e626fbaa96155c9e46cef1177afd255ff5df52eaf89a16a405406859229",
+          "vxBatches": 53,
+          "drivers": {
+            "lavapipe": {
+              "device": "llvmpipe (LLVM 22.1.3, 128 bits)",
+              "api": "1.4.354",
+              "passedCases": 27
+            },
+            "venus": {
+              "device": "Virtio-GPU Venus (v86 WebGPU)",
+              "api": "1.1.0",
+              "passedCases": 27
+            }
+          }
+        },
+        "descriptors": {
+          "report": "build/venus-p1/review/metal/descriptors/baseline.json",
+          "sha256": "c4056eae4e7f2b3e0f5303bb4c53256231761c4b51c782c9e5fdfff1bebe66de",
+          "vxBatches": 2,
+          "icds": {
+            "lavapipe": {
+              "exitCode": 0,
+              "submissions": 1,
+              "dispatches": 2,
+              "verifiedWords": 32
+            },
+            "venus": {
+              "exitCode": 0,
+              "submissions": 1,
+              "dispatches": 2,
+              "verifiedWords": 32
+            }
+          }
+        },
+        "address": {
+          "report": "build/venus-p1/review/metal/address/baseline.json",
+          "sha256": "a495b366cbb6f843490161313c6d520d2c67dc95bd066d9efcdaa075997873e3",
+          "vxBatches": 6,
+          "snapshotBytes": 57152608,
+          "guestExitCode": 0,
+          "verifiedSubmissions": 3,
+          "addressTargets": 2,
+          "restoredLogSha256": "fb8efa474916132e0029e4b4f6d244c02d802ea62e26949b11d57f871a95b3e1"
+        },
+        "transfer": {
+          "report": "build/venus-p1/review/metal/transfer/baseline.json",
+          "sha256": "7cd0c0efd7d4078181235b92a5244a72b56f1ad8b4885aee624756446a070fb1",
+          "vxBatches": 10,
+          "transferFamily": 1,
+          "transferSubmissions": 4,
+          "rendererReadbacks": 13,
+          "waitBeforeSignal": true,
+          "verifiedBytes": 64
+        },
+        "host-copy": {
+          "report": "build/venus-p1/review/metal/host-copy/baseline.json",
+          "sha256": "712c6833cc159dc9ec6219c4cb9a4904d87679a596d92dea1fd680f3d66f1d39",
+          "vxBatches": 12,
+          "paddingBytesTested": 88,
+          "paddingBytesPreserved": {
+            "lavapipe": 88,
+            "venus": 0
+          }
+        },
+        "cts": {
+          "report": "build/venus-p1/review/metal/cts/baseline.json",
+          "sha256": "ed2a0768d803f36ecfb79fdc326d1ffd4d2cc9de191f173d9d6835e765f1c742",
+          "vxBatches": 18,
+          "passed": 4,
+          "serialDispatches": 800,
+          "qpaSha256": "4d31231a93b77ff1f7db3ac8c8dcd05d6937b19c0dfc49f96207b88ce6669bbb"
+        }
+      },
+      "adapter": {
+        "description": "Apple M1 Pro",
+        "architecture": "metal-3",
+        "backend": "metal",
+        "isFallbackAdapter": false
+      },
+      "vxTransferChecks": 52
+    },
+    "swiftshader": {
+      "browser": "158.0.8127.108",
+      "platform": "macOS 27.2.1",
+      "browserReport": "build/venus-p1/swiftshader.json",
+      "browserReportSha256": "ffdfdaccb09089ffc8300595752d88f881248eddc999b4154bdec7560e2ab66c",
+      "probeCounts": {
+        "emulated": 36,
+        "blocked": 5,
+        "native": 2
+      },
+      "storageBindings": {
+        "adapter": 10,
+        "largeCaseRequested": 9,
+        "strictControl": 8
+      },
+      "guest": {
+        "baseline": {
+          "report": "build/venus-p1/review/swiftshader/baseline/baseline.json",
+          "sha256": "bd5b7881c9c2c8aedf6ff082346c7f1b70d51bd4b76249f28666d5e30247166b",
+          "vxBatches": 53,
+          "drivers": {
+            "lavapipe": {
+              "device": "llvmpipe (LLVM 22.1.3, 128 bits)",
+              "api": "1.4.354",
+              "passedCases": 27
+            },
+            "venus": {
+              "device": "Virtio-GPU Venus (v86 WebGPU)",
+              "api": "1.1.0",
+              "passedCases": 27
+            }
+          }
+        },
+        "descriptors": {
+          "report": "build/venus-p1/review/swiftshader/descriptors/baseline.json",
+          "sha256": "5b29c97ceddaed80e3247672d09fe53dd2d5b696a44d1fe0145a1064f204edd7",
+          "vxBatches": 2,
+          "icds": {
+            "lavapipe": {
+              "exitCode": 0,
+              "submissions": 1,
+              "dispatches": 2,
+              "verifiedWords": 32
+            },
+            "venus": {
+              "exitCode": 0,
+              "submissions": 1,
+              "dispatches": 2,
+              "verifiedWords": 32
+            }
+          }
+        },
+        "address": {
+          "report": "build/venus-p1/review/swiftshader/address/baseline.json",
+          "sha256": "40f6c92c9b5eb21315831dae9b32bcf32cbb42cd3b4f34f1c496cc91a7e1d408",
+          "vxBatches": 6,
+          "snapshotBytes": 57078003,
+          "guestExitCode": 0,
+          "verifiedSubmissions": 3,
+          "addressTargets": 2,
+          "restoredLogSha256": "fb8efa474916132e0029e4b4f6d244c02d802ea62e26949b11d57f871a95b3e1"
+        },
+        "transfer": {
+          "report": "build/venus-p1/review/swiftshader/transfer/baseline.json",
+          "sha256": "4261563c8ad3b0478a0dc571faf01d15b634aa4630e6c82523fbac564b98bc4a",
+          "vxBatches": 10,
+          "transferFamily": 1,
+          "transferSubmissions": 4,
+          "rendererReadbacks": 13,
+          "waitBeforeSignal": true,
+          "verifiedBytes": 64
+        },
+        "host-copy": {
+          "report": "build/venus-p1/review/swiftshader/host-copy/baseline.json",
+          "sha256": "b1f77313139d1378485387b9f6a25e5e7fd13d3e6621c3dd331da0c237250bcd",
+          "vxBatches": 12,
+          "paddingBytesTested": 88,
+          "paddingBytesPreserved": {
+            "lavapipe": 88,
+            "venus": 0
+          }
+        },
+        "cts": {
+          "report": "build/venus-p1/review/swiftshader/cts/baseline.json",
+          "sha256": "d6dc95ecda8a1359b324659a198dbe7ef8ed88cbf15f7d5a423b605f4327bc29",
+          "vxBatches": 18,
+          "passed": 4,
+          "serialDispatches": 800,
+          "qpaSha256": "5ecd4231bb3aed82efb8ea04f2311128f74a80b362230d7c4541dc60ea2c6c2e"
+        }
+      },
+      "adapter": {
+        "description": "SwiftShader Device (LLVM 10.0.0)",
+        "architecture": "swiftshader",
+        "backend": "vulkan",
+        "isFallbackAdapter": true
+      },
+      "vxTransferChecks": 52
+    }
+  },
+  "otherChecks": [
+    "Release Wasm and Closure build, all checked-in SPIR-V variants reassembled, validated and compared byte-for-byte.",
+    "Naga Rust unit test, Mesa Venus protocol vectors, virtio-gpu Venus device suite, gfxstream protocol, device, Vulkan and browser rendering suites."
+  ]
+}

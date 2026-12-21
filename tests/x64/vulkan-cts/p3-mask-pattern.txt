@@ -1,0 +1,10 @@
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.bit_count.128_128_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.bit_count.137_191_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.bit_count_0_5.128_128_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.bit_count_0_5.137_191_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.correct_bit.128_128_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.correct_bit.137_191_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.pattern.128_128_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.pattern.137_191_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.write.128_128_1.samples_4
+dEQP-VK.pipeline.monolithic.multisample_shader_builtin.sample_mask.write.137_191_1.samples_4

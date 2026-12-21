@@ -1,0 +1,4 @@
+dEQP-VK.rasterization.primitives.no_stipple.bresenham_line_strip
+dEQP-VK.rasterization.primitives.no_stipple.bresenham_lines
+dEQP-VK.rasterization.primitives_multisample_4_bit.no_stipple.bresenham_line_strip
+dEQP-VK.rasterization.primitives_multisample_4_bit.no_stipple.bresenham_lines

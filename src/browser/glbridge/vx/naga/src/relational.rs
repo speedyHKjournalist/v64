@@ -44,7 +44,24 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         at += count;
     }
     let op = |w: &[u32]| w[0] & 0xFFFF;
-    if !instructions.iter().any(|w| matches!(op(w), OP_IS_NAN | OP_IS_INF) && w.len() >= 4) {
+    // WGSL comparisons do not implement SPIR-V unordered comparisons.
+    // Restrict the bit tests to the supported 32-bit float representation.
+    let unordered = |w: &[u32]| w.len() == 5 && matches!(op(w), 181 | 183 | 185 | 187 | 189 | 191);
+    let mut float_types = alloc::collections::BTreeSet::new();
+    let mut float_values = alloc::collections::BTreeSet::new();
+    if instructions.iter().any(|w| unordered(w)) {
+        for w in &instructions {
+            match op(w) {
+                22 if w.len() == 3 && w[2] == 32 => { float_types.insert(w[1]); }
+                OP_TYPE_VECTOR if w.len() == 4 && float_types.contains(&w[2]) => { float_types.insert(w[1]); }
+                _ if w.len() >= 3 && float_types.contains(&w[1]) => { float_values.insert(w[2]); }
+                _ => (),
+            }
+        }
+    }
+    let compare_nan = |w: &[u32]| unordered(w) && float_values.contains(&w[3]) && float_values.contains(&w[4]);
+    let needs_bits = |w: &[u32]| matches!(op(w), OP_IS_NAN | OP_IS_INF) && w.len() >= 4 || compare_nan(w);
+    if !instructions.iter().any(|w| needs_bits(w) || matches!(op(w), 166 | 167)) {
         return words.to_vec();
     }
     // the bool vectors' sizes (by type id), the unsigned int and its vectors
@@ -87,7 +104,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
     };
     let mut sizes: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
     for w in &instructions {
-        if !matches!(op(w), OP_IS_NAN | OP_IS_INF) || w.len() < 4 {
+        if !needs_bits(w) {
             continue;
         }
         let size = bool_vectors.get(&w[1]).copied().unwrap_or(1);
@@ -132,6 +149,29 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
             for d in &declarations {
                 out.extend_from_slice(d);
             }
+        }
+        // WGSL short-circuit operators are scalar. OpSelect performs
+        // component-wise selection for boolean vectors.
+        if w.len() == 5 && matches!(op(w), 166 | 167) && bool_vectors.contains_key(&w[1]) {
+            let (yes, no) = if op(w) == 166 { (w[3], w[4]) } else { (w[4], w[3]) };
+            out.extend(instruction(169, &[w[1], w[2], w[3], yes, no]));
+            continue;
+        }
+        if compare_nan(w) {
+            let (ty, mask, exponent) = sizes[&bool_vectors.get(&w[1]).copied().unwrap_or(1)];
+            let mut test = fresh();
+            // Each OpFUnord* follows its OpFOrd* counterpart.
+            out.extend(instruction(op(w) - 1, &[w[1], test, w[3], w[4]]));
+            for i in 3..=4 {
+                let (bits, magnitude, nan) = (fresh(), fresh(), fresh());
+                out.extend(instruction(OP_BITCAST, &[ty, bits, w[i]]));
+                out.extend(instruction(OP_BITWISE_AND, &[ty, magnitude, bits, mask]));
+                out.extend(instruction(OP_UGREATER_THAN, &[w[1], nan, magnitude, exponent]));
+                let next = if i == 4 { w[2] } else { fresh() };
+                out.extend(instruction(169, &[w[1], next, test, test, nan]));
+                test = next;
+            }
+            continue;
         }
         if matches!(op(w), OP_IS_NAN | OP_IS_INF) && w.len() >= 4 {
             let size = bool_vectors.get(&w[1]).copied().unwrap_or(1);

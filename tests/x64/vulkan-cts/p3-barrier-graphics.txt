@@ -1,0 +1,16 @@
+dEQP-VK.memory.pipeline_barrier.graphics.all.1024_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all.1024_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all.1048576_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all.1048576_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all.65536_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all.65536_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all.8192_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all.8192_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.1024_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.1024_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.1048576_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.1048576_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.65536_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.65536_vertex_buffer_stride_4
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.8192_vertex_buffer_stride_2
+dEQP-VK.memory.pipeline_barrier.graphics.all_device.8192_vertex_buffer_stride_4

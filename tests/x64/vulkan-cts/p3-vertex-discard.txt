@@ -1,0 +1,1 @@
+dEQP-VK.shader_object.misc.state.pipeline.vert.color_write.disabled

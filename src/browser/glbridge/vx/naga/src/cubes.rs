@@ -23,16 +23,17 @@ type H = Handle<Expression>;
 fn cube(module: &naga::Module, function: &Function, image: H) -> Option<Handle<naga::GlobalVariable>> {
     let Expression::GlobalVariable(g) = function.expressions[image] else { return None };
     match module.types[module.global_variables[g].ty].inner {
-        TypeInner::Image { dim: ImageDimension::Cube, arrayed: false, class: ImageClass::Sampled { kind: ScalarKind::Sint | ScalarKind::Uint, multi: false } } => Some(g),
+        TypeInner::Image { dim: ImageDimension::Cube, arrayed: _, class: ImageClass::Sampled { kind: ScalarKind::Sint | ScalarKind::Uint, multi: false } } => Some(g),
         _ => None,
     }
 }
 
 /// The function's samples of integer cubes made loads; the images it made faces
-fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handle<naga::GlobalVariable>>) {
-    let samples: Vec<(H, H, H, SampleLevel, Handle<naga::GlobalVariable>)> = function.expressions.iter().filter_map(|(h, e)| match *e {
-        Expression::ImageSample { image, coordinate, gather: None, array_index: None, depth_ref: None, level, .. } =>
-            cube(module, function, image).map(|g| (h, image, coordinate, level, g)),
+fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handle<naga::GlobalVariable>>,
+    wraps: &[(u32, u32)], sampled: &mut Vec<u32>) {
+    let samples: Vec<(H, H, H, SampleLevel, Handle<naga::GlobalVariable>, Option<H>)> = function.expressions.iter().filter_map(|(h, e)| match *e {
+        Expression::ImageSample { image, coordinate, gather: None, array_index, depth_ref: None, level, .. } =>
+            cube(module, function, image).map(|g| (h, image, coordinate, level, g, array_index)),
         _ => None,
     }).collect();
     if samples.is_empty() {
@@ -43,7 +44,7 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
     let vec2f = vec2(module, Scalar::F32);
     let mut f = function.clone();
     let mut moves = Vec::new();
-    for &(h, image, c, level, g) in &samples {
+    for &(h, image, c, level, g, layer) in &samples {
         // (literals before the image's expression, outside of every emit range)
         let mut literal = |f: &mut Function, l: Literal| {
             let e = f.expressions.append(Expression::Literal(l), Span::UNDEFINED);
@@ -54,8 +55,23 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
         let half = literal(&mut f, Literal::F32(0.5));
         let one = literal(&mut f, Literal::F32(1.0));
         let face_literals: Vec<H> = (0..6).map(|i| literal(&mut f, Literal::I32(i))).collect();
+        let six = literal(&mut f, Literal::I32(6));
         let izero = face_literals[0];
         let ione = face_literals[1];
+        // The sampler is removed by the load conversion. Retain its binding
+        // for specialization, including when the image and sampler are separate.
+        let bounds = (|| {
+            let Expression::ImageSample { sampler, .. } = function.expressions[h] else { return None };
+            let Expression::GlobalVariable(var) = function.expressions[sampler] else { return None };
+            let binding = module.global_variables[var].binding?;
+            let key = binding.group << 16 | crate::wgsl_binding(binding.binding);
+            sampled.push(key);
+            let mut limit = |tag| {
+                let &(_, bits) = wraps.iter().find(|&&(entry, _)| entry == key | tag)?;
+                Some(literal(&mut f, Literal::F32(f32::from_bits(bits))))
+            };
+            Some((limit(crate::intsample::INTEGER_MIN_LOD)?, limit(crate::intsample::INTEGER_MAX_LOD)?))
+        })();
         let mut list = Vec::new();
         let mut add = |f: &mut Function, e: Expression| {
             let x = f.expressions.append(e, Span::UNDEFINED);
@@ -88,6 +104,17 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
         let fz = select(&mut f, &mut add, pz, face_literals[4], face_literals[5]);
         let fyz = select(&mut f, &mut add, y_major, fy, fz);
         let face = select(&mut f, &mut add, x_major, fx, fyz);
+        // Each array element occupies six consecutive layers. Clamp the
+        // cube index before adding the face to preserve the direction.
+        let face = if let Some(layer) = layer {
+            let layers = add(&mut f, Expression::ImageQuery { image, query: ImageQuery::NumLayers });
+            let count = add(&mut f, Expression::As { expr: layers, kind: ScalarKind::Sint, convert: Some(4) });
+            let cubes = add(&mut f, Expression::Binary { op: BinaryOperator::Divide, left: count, right: six });
+            let last = add(&mut f, Expression::Binary { op: BinaryOperator::Subtract, left: cubes, right: ione });
+            let cube = add(&mut f, Expression::Math { fun: MathFunction::Clamp, arg: layer, arg1: Some(izero), arg2: Some(last), arg3: None });
+            let base = add(&mut f, Expression::Binary { op: BinaryOperator::Multiply, left: cube, right: six });
+            add(&mut f, Expression::Binary { op: BinaryOperator::Add, left: base, right: face })
+        } else { face };
         // sc, tc and ma of each axis
         let ncx = negate(&mut f, &mut add, cx);
         let ncy = negate(&mut f, &mut add, cy);
@@ -114,15 +141,39 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
         // coordinate's derivatives in texels at level 0, plus the bias
         let lambda = match level {
             SampleLevel::Exact(l) => Some(l),
-            SampleLevel::Auto | SampleLevel::Bias(_) => {
+            SampleLevel::Auto | SampleLevel::Bias(_) | SampleLevel::Gradient { .. } => {
                 let size0 = add(&mut f, Expression::ImageQuery { image, query: ImageQuery::Size { level: Some(izero) } });
                 let size0f = add(&mut f, Expression::As { expr: size0, kind: ScalarKind::Float, convert: Some(4) });
-                let texels = add(&mut f, Expression::Binary { op: BinaryOperator::Multiply, left: uv, right: size0f });
-                let dx = add(&mut f, Expression::Derivative { axis: naga::DerivativeAxis::X, ctrl: naga::DerivativeControl::None, expr: texels });
-                let dy = add(&mut f, Expression::Derivative { axis: naga::DerivativeAxis::Y, ctrl: naga::DerivativeControl::None, expr: texels });
-                let lx = add(&mut f, Expression::Math { fun: MathFunction::Length, arg: dx, arg1: None, arg2: None, arg3: None });
-                let ly = add(&mut f, Expression::Math { fun: MathFunction::Length, arg: dy, arg1: None, arg2: None, arg3: None });
-                let rho = add(&mut f, Expression::Math { fun: MathFunction::Max, arg: lx, arg1: Some(ly), arg2: None, arg3: None });
+                // A helper lane across a seam can select a different face.
+                // Differentiate the direction first, then project onto this
+                // lane's face. Subtracting c * (dm / m) zeros the major
+                // component, leaving the two in-plane components up to
+                // signs and permutation, which preserve their length.
+                let (dx, dy) = match level {
+                    SampleLevel::Gradient { x, y } => (x, y),
+                    _ => (
+                        add(&mut f, Expression::Derivative { axis: naga::DerivativeAxis::X, ctrl: naga::DerivativeControl::None, expr: c }),
+                        add(&mut f, Expression::Derivative { axis: naga::DerivativeAxis::Y, ctrl: naga::DerivativeControl::None, expr: c }),
+                    ),
+                };
+                let yz = select(&mut f, &mut add, y_major, cy, cz);
+                let major = select(&mut f, &mut add, x_major, cx, yz);
+                let mut projected = |gradient| {
+                    let [x, y, z] = [0, 1, 2].map(|index| add(&mut f, Expression::AccessIndex { base: gradient, index }));
+                    let yz = select(&mut f, &mut add, y_major, y, z);
+                    let dm = select(&mut f, &mut add, x_major, x, yz);
+                    let rate = add(&mut f, Expression::Binary { op: BinaryOperator::Divide, left: dm, right: major });
+                    let radial = add(&mut f, Expression::Binary { op: BinaryOperator::Multiply, left: c, right: rate });
+                    let plane = add(&mut f, Expression::Binary { op: BinaryOperator::Subtract, left: gradient, right: radial });
+                    add(&mut f, Expression::Math { fun: MathFunction::Length, arg: plane, arg1: None, arg2: None, arg3: None })
+                };
+                let lx = projected(dx);
+                let ly = projected(dy);
+                let span = add(&mut f, Expression::Math { fun: MathFunction::Max, arg: lx, arg1: Some(ly), arg2: None, arg3: None });
+                let side = add(&mut f, Expression::AccessIndex { base: size0f, index: 0 });
+                let radius = add(&mut f, Expression::Binary { op: BinaryOperator::Multiply, left: side, right: half });
+                let scale = add(&mut f, Expression::Binary { op: BinaryOperator::Divide, left: radius, right: ma });
+                let rho = add(&mut f, Expression::Binary { op: BinaryOperator::Multiply, left: span, right: scale });
                 let log = add(&mut f, Expression::Math { fun: MathFunction::Log2, arg: rho, arg1: None, arg2: None, arg3: None });
                 Some(match level {
                     SampleLevel::Bias(b) => add(&mut f, Expression::Binary { op: BinaryOperator::Add, left: log, right: b }),
@@ -130,6 +181,11 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
                 })
             },
             _ => None,
+        };
+        let lambda = match bounds {
+            Some((min, max)) => Some(add(&mut f, Expression::Math { fun: MathFunction::Clamp,
+                arg: lambda.unwrap_or(zero), arg1: Some(min), arg2: Some(max), arg3: None })),
+            None => lambda,
         };
         let lod = match lambda {
             Some(l) => {
@@ -171,17 +227,17 @@ fn fix(module: &mut naga::Module, function: &mut Function, faces: &mut Vec<Handl
 }
 
 /// The module's samples of integer cube images made loads from their faces
-pub fn lower(module: &mut naga::Module) {
+pub fn lower(module: &mut naga::Module, wraps: &[(u32, u32)], sampled: &mut Vec<u32>) {
     let mut faces = Vec::new();
     let handles: Vec<Handle<Function>> = module.functions.iter().map(|(h, _)| h).collect();
     for h in handles {
         let mut f = core::mem::take(&mut module.functions[h]);
-        fix(module, &mut f, &mut faces);
+        fix(module, &mut f, &mut faces, wraps, sampled);
         module.functions[h] = f;
     }
     for e in 0..module.entry_points.len() {
         let mut f = core::mem::take(&mut module.entry_points[e].function);
-        fix(module, &mut f, &mut faces);
+        fix(module, &mut f, &mut faces, wraps, sampled);
         module.entry_points[e].function = f;
     }
     // the images: 2D arrays of the faces

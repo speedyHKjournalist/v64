@@ -1,0 +1,7 @@
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.continuous.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.demand.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.fifo.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.fifo_latest_ready.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.fifo_relaxed.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.immediate.bind_image_multi_swapchain
+dEQP-VK.wsi.headless.maintenance1.deferred_alloc.mailbox.bind_image_multi_swapchain

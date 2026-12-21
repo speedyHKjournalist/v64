@@ -50,9 +50,15 @@ const OP_DPDX: u32 = 207;
 const OP_I_MUL: u32 = 132;
 const OP_S_REM: u32 = 138;
 const OP_S_LESS_THAN: u32 = 177;
+const OP_LOGICAL_OR: u32 = 166;
 const OP_SELECT: u32 = 169;
 const OP_TYPE_BOOL: u32 = 20;
 const OP_DPDY: u32 = 208;
+// Match the per-binding integer sampler tags in vx_executor.js.
+pub const INTEGER_MIN_LOD: u32 = 0x0500_0000;
+pub const INTEGER_MAX_LOD: u32 = 0x0600_0000;
+const INTEGER_BIAS: u32 = 0x0700_0000;
+const GLSL_S_MAX: u32 = 42;
 const GLSL_S_CLAMP: u32 = 45;
 const IMAGE_OPERANDS_BIAS: u32 = 1;
 const IMAGE_OPERANDS_LOD: u32 = 2;
@@ -385,8 +391,23 @@ pub fn lower(words: &[u32], wraps: &[(u32, u32)], fetched: &mut Vec<u32>) -> Vec
             },
             _ => None,
         };
+        let key = image_key(w[3]);
+        let sampler = |tag| key.and_then(|k| wraps.iter().find(|&&(entry, _)| entry == tag | k).map(|&(_, bits)| bits));
         let lod = match lambda {
-            Some(lambda) => {
+            Some(mut lambda) => {
+                if let Some(bits) = sampler(INTEGER_BIAS) {
+                    let bias = pass.constant(float, f32::from_bits(bits).clamp(-14.0, 14.0).to_bits());
+                    let biased = pass.fresh();
+                    body.push(instruction(OP_F_ADD, &[float, biased, lambda, bias]));
+                    lambda = biased;
+                }
+                if let (Some(min), Some(max)) = (sampler(INTEGER_MIN_LOD), sampler(INTEGER_MAX_LOD)) {
+                    let limited = pass.fresh();
+                    let lo = pass.constant(float, min);
+                    let hi = pass.constant(float, max);
+                    body.push(instruction(OP_EXT_INST, &[float, limited, glsl, GLSL_F_CLAMP, lambda, lo, hi]));
+                    lambda = limited;
+                }
                 let half = pass.constant(float, 0x3F00_0000);
                 let zero_f = pass.constant(float, 0);
                 let one_f = pass.constant(float, 0x3F80_0000);
@@ -410,7 +431,12 @@ pub fn lower(words: &[u32], wraps: &[(u32, u32)], fetched: &mut Vec<u32>) -> Vec
         let size_xy = spatial_of(&mut pass, &mut body, size);
         let (fsize, scaled, floored, texel) = (pass.fresh(), pass.fresh(), pass.fresh(), pass.fresh());
         body.push(instruction(OP_CONVERT_S_TO_F, &[fvec, fsize, size_xy]));
-        body.push(instruction(OP_F_MUL, &[fvec, scaled, xy, fsize]));
+        let unnormalized = image_key(si).is_some_and(|key|
+            wraps.iter().any(|&(entry, _)| entry == crate::border::UNNORMALIZED | key));
+        let scaled = if unnormalized { xy } else {
+            body.push(instruction(OP_F_MUL, &[fvec, scaled, xy, fsize]));
+            scaled
+        };
         body.push(instruction(OP_EXT_INST, &[fvec, floored, glsl, GLSL_FLOOR, scaled]));
         body.push(instruction(OP_CONVERT_F_TO_S, &[ivec, texel, floored]));
         let mut texel = texel;
@@ -420,7 +446,6 @@ pub fn lower(words: &[u32], wraps: &[(u32, u32)], fetched: &mut Vec<u32>) -> Vec
             texel = id;
         }
         // the sampler's address modes, each axis's
-        let key = image_key(w[3]);
         if let Some(k) = key {
             fetched.push(k);
         }
@@ -431,19 +456,32 @@ pub fn lower(words: &[u32], wraps: &[(u32, u32)], fetched: &mut Vec<u32>) -> Vec
         body.push(instruction(OP_I_SUB, &[ivec, last, size_xy, one]));
         body.push(instruction(OP_EXT_INST, &[ivec, clamped, glsl, GLSL_S_CLAMP, texel, zero, last]));
         // (repeat: the texel modulo the size; mirrored repeat: modulo twice the size, folded back)
-        let clamped = if (0..spatial).all(|k| mode(k) >= 2) { clamped } else {
+        let edge = |k| matches!(mode(k), 2 | 3);
+        let clamped = if (0..spatial).all(edge) { clamped } else {
             let boolean = pass.boolean();
             let (one1, two1) = (pass.constant(int, 1), pass.constant(int, 2));
             let mut parts = Vec::new();
             for k in 0..spatial {
                 let part = pass.fresh();
-                body.push(instruction(OP_COMPOSITE_EXTRACT, &[int, part, if mode(k) >= 2 { clamped } else { texel }, k]));
-                if mode(k) >= 2 {
+                body.push(instruction(OP_COMPOSITE_EXTRACT, &[int, part, if edge(k) { clamped } else { texel }, k]));
+                if edge(k) {
                     parts.push(part);
                     continue;
                 }
                 let size_k = pass.fresh();
                 body.push(instruction(OP_COMPOSITE_EXTRACT, &[int, size_k, size_xy, k]));
+                if mode(k) == 4 {
+                    // Mirror once around the edge between texels -1 and 0, then clamp.
+                    let minus_one = pass.constant(int, u32::MAX);
+                    let zero = pass.constant(int, 0);
+                    let (back, folded, last, at) = (pass.fresh(), pass.fresh(), pass.fresh(), pass.fresh());
+                    body.push(instruction(OP_I_SUB, &[int, back, minus_one, part]));
+                    body.push(instruction(OP_EXT_INST, &[int, folded, glsl, GLSL_S_MAX, part, back]));
+                    body.push(instruction(OP_I_SUB, &[int, last, size_k, one1]));
+                    body.push(instruction(OP_EXT_INST, &[int, at, glsl, GLSL_S_CLAMP, folded, zero, last]));
+                    parts.push(at);
+                    continue;
+                }
                 // (a floored modulo, never negative, of remainders: ((a % b) + b) % b; naga refuses OpSMod of
                 // integers, and negate.rs makes a shader's own OpSMod the remainder)
                 let floored = |pass: &mut Pass, body: &mut Vec<Vec<u32>>, a: u32, b: u32| {
@@ -500,7 +538,41 @@ pub fn lower(words: &[u32], wraps: &[(u32, u32)], fetched: &mut Vec<u32>) -> Vec
         else {
             clamped
         };
-        body.push(instruction(OP_IMAGE_FETCH, &[rt, result, image, fetch_at, IMAGE_OPERANDS_LOD, lod]));
+        let border = key.filter(|&key| (0..spatial).any(|axis| mode(axis) == 3) &&
+            wraps.iter().any(|&(entry, _)| entry == crate::border::BORDER_COLOR | key));
+        let Some(key) = border else {
+            body.push(instruction(OP_IMAGE_FETCH, &[rt, result, image, fetch_at, IMAGE_OPERANDS_LOD, lod]));
+            continue;
+        };
+        let boolean = pass.boolean();
+        let zero = pass.constant(int, 0);
+        let mut outside = None;
+        for axis in (0..spatial).filter(|&axis| mode(axis) == 3) {
+            let (part, end, before, after, out) = (pass.fresh(), pass.fresh(), pass.fresh(), pass.fresh(), pass.fresh());
+            body.push(instruction(OP_COMPOSITE_EXTRACT, &[int, part, texel, axis]));
+            body.push(instruction(OP_COMPOSITE_EXTRACT, &[int, end, last, axis]));
+            body.push(instruction(OP_S_LESS_THAN, &[boolean, before, part, zero]));
+            body.push(instruction(OP_S_LESS_THAN, &[boolean, after, end, part]));
+            body.push(instruction(OP_LOGICAL_OR, &[boolean, out, before, after]));
+            outside = Some(if let Some(previous) = outside {
+                let either = pass.fresh();
+                body.push(instruction(OP_LOGICAL_OR, &[boolean, either, previous, out]));
+                either
+            } else { out });
+        }
+        let scalar = pass.types[&rt][2];
+        let outside = outside.unwrap();
+        let condition_type = pass.vector(boolean, 4);
+        let (condition, color, fetched) = (pass.fresh(), pass.fresh(), pass.fresh());
+        let channels: Vec<u32> = (0..4).map(|c| {
+            let nonzero = wraps.iter().find(|&&(entry, _)| entry == crate::border::BORDER_COLOR | c << 24 | key)
+                .is_some_and(|&(_, bits)| bits != 0);
+            pass.constant(scalar, u32::from(nonzero))
+        }).collect();
+        body.push(instruction(OP_COMPOSITE_CONSTRUCT, &[condition_type, condition, outside, outside, outside, outside]));
+        body.push(instruction(OP_COMPOSITE_CONSTRUCT, &[rt, color, channels[0], channels[1], channels[2], channels[3]]));
+        body.push(instruction(OP_IMAGE_FETCH, &[rt, fetched, image, fetch_at, IMAGE_OPERANDS_LOD, lod]));
+        body.push(instruction(OP_SELECT, &[rt, result, condition, color, fetched]));
     }
     if !changed {
         return words.to_vec();

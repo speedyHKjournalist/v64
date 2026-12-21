@@ -1,0 +1,8 @@
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirror_clamp_to_edge.clamp_to_border
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirror_clamp_to_edge.clamp_to_border_compute
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirrored_repeat.clamp_to_border
+dEQP-VK.texture.filtering.2d.combinations.linear.linear.mirrored_repeat.clamp_to_border_compute
+dEQP-VK.texture.filtering.2d.combinations.nearest_mipmap_nearest.linear.mirror_clamp_to_edge.clamp_to_border
+dEQP-VK.texture.filtering.2d.combinations.nearest_mipmap_nearest.linear.mirror_clamp_to_edge.clamp_to_border_compute
+dEQP-VK.texture.filtering.2d.combinations.nearest_mipmap_nearest.linear.mirrored_repeat.clamp_to_border
+dEQP-VK.texture.filtering.2d.combinations.nearest_mipmap_nearest.linear.mirrored_repeat.clamp_to_border_compute

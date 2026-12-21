@@ -1,0 +1,8 @@
+dEQP-VK.rasterization.frag_side_effects.color_at_beginning.alpha_coverage_after
+dEQP-VK.rasterization.frag_side_effects.color_at_beginning.alpha_coverage_before
+dEQP-VK.rasterization.frag_side_effects.color_at_beginning.sample_mask_after
+dEQP-VK.rasterization.frag_side_effects.color_at_beginning.sample_mask_before
+dEQP-VK.rasterization.frag_side_effects.color_at_end.alpha_coverage_after
+dEQP-VK.rasterization.frag_side_effects.color_at_end.alpha_coverage_before
+dEQP-VK.rasterization.frag_side_effects.color_at_end.sample_mask_after
+dEQP-VK.rasterization.frag_side_effects.color_at_end.sample_mask_before

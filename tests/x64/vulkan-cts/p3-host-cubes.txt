@@ -1,0 +1,16 @@
+dEQP-VK.image.host_image_copy.array.r8_unorm.linear.6_0_0.16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8_unorm.linear.6_0_0.16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8_unorm.linear.6_0_0.32x32_16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8_unorm.linear.6_0_0.32x32_16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8_unorm.optimal.6_0_0.16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8_unorm.optimal.6_0_0.16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8_unorm.optimal.6_0_0.32x32_16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8_unorm.optimal.6_0_0.32x32_16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.linear.6_0_0.16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.linear.6_0_0.16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.linear.6_0_0.32x32_16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.linear.6_0_0.32x32_16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.optimal.6_0_0.16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.optimal.6_0_0.16x16x1_cube_remaining_layers
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.optimal.6_0_0.32x32_16x16x1_cube
+dEQP-VK.image.host_image_copy.array.r8g8b8a8_unorm.optimal.6_0_0.32x32_16x16x1_cube_remaining_layers

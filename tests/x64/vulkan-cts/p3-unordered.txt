@@ -1,0 +1,12 @@
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.equal
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.greater
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.greaterequal
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.less
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.lessequal
+dEQP-VK.spirv_assembly.instruction.compute.opfunord_nan.notequal
+dEQP-VK.spirv_assembly.instruction.compute.opnoline.all
+dEQP-VK.spirv_assembly.instruction.graphics.opnoline.opnoline_frag
+dEQP-VK.spirv_assembly.instruction.graphics.opnoline.opnoline_geom
+dEQP-VK.spirv_assembly.instruction.graphics.opnoline.opnoline_tessc
+dEQP-VK.spirv_assembly.instruction.graphics.opnoline.opnoline_tesse
+dEQP-VK.spirv_assembly.instruction.graphics.opnoline.opnoline_vert

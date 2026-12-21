@@ -1,0 +1,34 @@
+#version 450
+#extension GL_KHR_memory_scope_semantics : require
+
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 0, r32ui) coherent uniform uimage2D images[3];
+layout(set = 0, binding = 1, std430) buffer Results { uvec4 values[]; } results;
+layout(set = 0, binding = 2, r32i) coherent uniform iimage2D signedAlias;
+
+void main()
+{
+    uint slot = gl_WorkGroupID.x % 3u;
+    uint id = gl_GlobalInvocationID.x;
+    uint ticket, prior;
+    if(slot == 2u)
+    {
+        ticket = uint(imageAtomicAdd(signedAlias, ivec2(1, 0), 1));
+        prior = uint(imageAtomicCompSwap(signedAlias, ivec2(3, 1), 65, int(0x80000000u + id)));
+        imageAtomicMin(signedAlias, ivec2(2, 0), -int(id + 1u));
+    }
+    else
+    {
+        ticket = imageAtomicAdd(images[slot], ivec2(1, 0), 1u);
+        prior = imageAtomicCompSwap(images[slot], ivec2(3, 1), 65u, 0x80000000u + id);
+    }
+    uint word = imageAtomicLoad(images[slot], ivec2(3, 0), gl_ScopeDevice, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+    uint observed = (imageLoad(images[slot], ivec2(0, 1)).r << 16u) | word;
+    if(id == 0u || id == 4u)
+    {
+        imageStore(images[slot], ivec2(0, 0), uvec4(0xabcd0000u + id));
+        imageAtomicStore(images[slot], ivec2(2, 1), 0xfedc0000u + id,
+            gl_ScopeDevice, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+    }
+    results.values[id] = uvec4(ticket, prior, observed, uint(imageSize(images[slot]).x));
+}

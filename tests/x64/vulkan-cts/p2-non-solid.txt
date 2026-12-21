@@ -1,0 +1,5 @@
+dEQP-VK.rasterization.culling.back_triangles_line
+dEQP-VK.rasterization.culling.back_triangle_strip_line
+dEQP-VK.rasterization.culling.front_triangles_reverse_line
+dEQP-VK.rasterization.culling.back_triangles_point
+dEQP-VK.rasterization.culling.front_triangles_reverse_point

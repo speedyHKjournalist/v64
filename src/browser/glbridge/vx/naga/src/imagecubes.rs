@@ -3,7 +3,7 @@
 //! faces (VX binds a `2d-array` view of the cube's level). Loads, stores and
 //! texel pointers take the same coordinates (x, y, and the face as the
 //! layer); a size query, which of an array has the layers too, keeps its
-//! first two components.
+//! first two components. Cube arrays report the face count divided by six.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -46,7 +46,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
     let first_function = instructions.iter().position(|w| op(w) == OP_FUNCTION).unwrap_or(instructions.len());
     // (OpTypeImage: id, sampled type, dim, depth, arrayed, ms, sampled (2: storage), format)
     let cubes: BTreeSet<u32> = instructions[..first_function].iter()
-        .filter(|w| op(w) == OP_TYPE_IMAGE && w.len() >= 9 && w[3] == DIM_CUBE && w[5] == 0 && w[6] == 0 && w[7] == 2).map(|w| w[1]).collect();
+        .filter(|w| op(w) == OP_TYPE_IMAGE && w.len() >= 9 && w[3] == DIM_CUBE && w[6] == 0 && w[7] == 2).map(|w| w[1]).collect();
     if cubes.is_empty() {
         return words.to_vec();
     }
@@ -67,6 +67,26 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
                 body.push(changed);
             },
             OP_IMAGE_QUERY_SIZE if w.len() == 4 && results.get(&w[3]).map_or(false, |t| cubes.contains(t)) => {
+                if types[&results[&w[3]]][5] != 0 {
+                    // A storage cube array uses flat face coordinates but
+                    // OpImageQuerySize returns the number of whole cubes.
+                    let Some(&vector) = types.get(&w[1]) else { return words.to_vec() };
+                    if op(vector) != OP_TYPE_VECTOR || vector[3] != 3 { return words.to_vec(); }
+                    let component = vector[2];
+                    let Some(&scalar) = types.get(&component) else { return words.to_vec() };
+                    if op(scalar) != OP_TYPE_INT || scalar[2] != 32 { return words.to_vec(); }
+                    let six = fresh();
+                    declarations.push(instruction(43, &[component, six, 6])); // OpConstant
+                    let size = fresh();
+                    body.push(instruction(OP_IMAGE_QUERY_SIZE, &[w[1], size, w[3]]));
+                    let faces = fresh();
+                    body.push(instruction(81, &[component, faces, size, 2])); // OpCompositeExtract
+                    let count = fresh();
+                    let div = if scalar[3] == 0 { 134 } else { 135 }; // OpUDiv / OpSDiv
+                    body.push(instruction(div, &[component, count, faces, six]));
+                    body.push(instruction(82, &[w[1], w[2], count, size, 2])); // OpCompositeInsert
+                    continue;
+                }
                 // (the array's width, height and layers, then the first two under the query's id)
                 let component = match types.get(&w[1]) {
                     Some(t) if op(t) == OP_TYPE_VECTOR && t.len() == 4 && t[3] == 2 && types.get(&t[2]).map_or(false, |c| op(c) == OP_TYPE_INT) => t[2],

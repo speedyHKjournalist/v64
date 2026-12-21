@@ -1,0 +1,38 @@
+#version 450
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 0, std430) buffer Results { uint words[]; } results;
+shared uint localValues[4];
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint group = gl_WorkGroupID.x;
+    uint first = group * 4u;
+    localValues[lane] = group * 10u + lane;
+    results.words[first + lane] = (group + 1u) * 100u + lane;
+    memoryBarrier(gl_ScopeDevice, gl_StorageSemanticsBuffer, gl_SemanticsRelease | gl_SemanticsMakeAvailable);
+    if(lane == 0u)
+        atomicExchange(results.words[32u + group], 256u + group, gl_ScopeDevice,
+            0, gl_SemanticsRelaxed);
+
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeDevice, gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+        gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible);
+
+    uint peer = (lane + 1u) & 3u;
+    results.words[16u + first + lane] = localValues[peer] + results.words[first + peer];
+    if(group > 0u)
+        results.words[36u + first + lane] = atomicAdd(results.words[31u + group], 0u, gl_ScopeDevice,
+            0, gl_SemanticsRelaxed);
+
+    uint slot = first + lane;
+    uint watched = first + peer;
+    results.words[68u + slot] = 4096u + slot;
+    atomicStore(results.words[52u + slot], 1024u + slot, gl_ScopeDevice,
+        gl_StorageSemanticsBuffer, gl_SemanticsRelease | gl_SemanticsMakeAvailable);
+    uint flag = atomicLoad(results.words[52u + watched], gl_ScopeDevice,
+        gl_StorageSemanticsBuffer, gl_SemanticsAcquire | gl_SemanticsMakeVisible);
+    results.words[84u + slot] = flag == 1024u + watched ? results.words[68u + watched] : 0u;
+}

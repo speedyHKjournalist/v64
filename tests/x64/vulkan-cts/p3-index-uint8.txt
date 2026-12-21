@@ -1,0 +1,12 @@
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.line_strip
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_line_list
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_line_strip
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_point_list
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_triangle_fan
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_triangle_list
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.no_restart_triangle_strip
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.triangle_fan
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_restart.index_type_uint8.triangle_strip
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_topology.index_type_uint8.line_strip
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_topology.index_type_uint8.triangle_fan
+dEQP-VK.pipeline.monolithic.input_assembly.primitive_topology.index_type_uint8.triangle_strip

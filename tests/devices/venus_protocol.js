@@ -95,6 +95,14 @@ assert.equal(a.ring, "00007f0012345678", "a ring's id: 16 hex digits");
     assert.deepEqual(ids, ["b4000076e5a3c180", "b4000076e5a3c340"], "ring ids are exact");
 }
 assert.equal(a.pCreateInfo.pNext.maxReportingPeriodMicroseconds, 3000000);
+a = decode("vkQueueSubmit2").pSubmits[0];
+assert.equal(a.pWaitSemaphoreInfos[0].value, 0x20000000000011n);
+assert.equal(a.pWaitSemaphoreInfos[0].stageMask, 0x100000000);
+assert.equal(a.pSignalSemaphoreInfos[0].value, 0x20000000000013n);
+assert.equal(a.pCommandBufferInfos[0].deviceMask, 1);
+a = decode("vkCmdPipelineBarrier2").pDependencyInfo.pMemoryBarriers[0];
+assert.equal(a.srcAccessMask, 0x400000000);
+assert.equal(a.dstStageMask, 0x100000008);
 console.log("PASS: what they decode to");
 
 // Replies: the same objects encode to the bytes Mesa's decoders read
@@ -118,6 +126,7 @@ const replies = {
     "vkGetQueryPoolResults": () => ({ ...decode("vkGetQueryPoolResults"), ret: 0,
         pData: new Uint8Array(new BigUint64Array([1n, 0x1122334455667788n, 3n, 4n]).buffer) }),
     "vkGetBufferDeviceAddress": () => ({ ret: 0x7f0000001000 }),
+    "vkGetSemaphoreCounterValue": () => ({ ret: 0, pValue: 0x20000000000013n }),
     "vkGetPhysicalDeviceQueueFamilyProperties2": () => {
         const a = decode("vkGetPhysicalDeviceQueueFamilyProperties2");
         a.pQueueFamilyPropertyCount = 1;
@@ -142,4 +151,7 @@ assert.equal(reply.pProperties.pNext.pNext.maxMultiviewViewCount, 6);
 assert.match(vectors.mesa["vkGetPhysicalDeviceProperties2"], /name=v86 WebGPU \(Venus\) .* driverName=v86 .* maxMultiviewViewCount=6/);
 reply = GUEST["vkGetQueryPoolResults"][1](new P.VenusReader(unhex(vectors.reply["vkGetQueryPoolResults"])));
 assert.deepEqual(Array.from(new BigUint64Array(reply.pData.buffer)), [1n, 0x1122334455667788n, 3n, 4n]);
+reply = GUEST["vkGetSemaphoreCounterValue"][1](new P.VenusReader(unhex(vectors.reply["vkGetSemaphoreCounterValue"])));
+assert.equal(reply.pValue, 0x20000000000013n);
+assert.match(vectors.mesa["vkGetSemaphoreCounterValue"], /value=20000000000013/);
 console.log("PASS: " + Object.keys(replies).length + " replies, as Mesa's decoders read them");

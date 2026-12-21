@@ -168,6 +168,12 @@ export default [
         languageOptions: { globals: { setImmediate: "readonly" } },
     },
     {
+        files: ["src/browser/glbridge/**/*.js", "tests/glbridge/**/*.{js,mjs}"],
+        languageOptions: { globals: {
+            GPUBufferUsage: "readonly", GPUTextureUsage: "readonly", GPUShaderStage: "readonly",
+        } },
+    },
+    {
         // The standalone graphics bundle and its Node fixtures use CommonJS
         // wrappers and WebGPU's camelCase vocabulary. Keep lint enabled, with
         // conventions scoped to this compilation boundary.

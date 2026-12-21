@@ -218,6 +218,9 @@ const MAP_CACHE_CACHED = 1;
  * threads' rings, and their first Vulkan call crashed) */
 const HOST_VISIBLE_SIZE = 64 << 20;
 const VENUS_HOST_VISIBLE_SIZE = 128 << 20;
+// Two 4096x4096 R32 copies alone occupy 128 MiB. Leave room for
+// Venus command rings and transient mappings in the 1.4 profile.
+const VENUS_CORE14_HOST_VISIBLE_SIZE = 256 << 20;
 const GFXSTREAM_HOST_VISIBLE_SIZE = 256 << 20;
 /** what of it Vulkan's host visible heap says it has (the rest: rings, replies) */
 const VENUS_MEMORY_SIZE = VENUS_HOST_VISIBLE_SIZE - (16 << 20);
@@ -227,12 +230,16 @@ const HOST_VISIBLE_SHMID = 1;
  * The host visible memory of a level (0: none), the device memory the
  * machine reserves for it
  * @param {string} level
+ * @param {boolean=} core14
  * @return {number}
  */
-export function host_visible_size(level)
+export function host_visible_size(level, core14 = false)
 {
     const l = LEVELS[level];
-    return !l || !l.hostmem ? 0 : l.gfxstream ? GFXSTREAM_HOST_VISIBLE_SIZE : l.venus ? VENUS_HOST_VISIBLE_SIZE : HOST_VISIBLE_SIZE;
+    if(!l || !l.hostmem) return 0;
+    if(l.gfxstream) return GFXSTREAM_HOST_VISIBLE_SIZE;
+    if(l.venus) return core14 ? VENUS_CORE14_HOST_VISIBLE_SIZE : VENUS_HOST_VISIBLE_SIZE;
+    return HOST_VISIBLE_SIZE;
 }
 const PAGE = 4096;
 
@@ -323,7 +330,7 @@ NoVGA.prototype.set_state = function(state) {};
  * @constructor
  * @implements {DisplaySource}
  * @param {GraphicsMachine} machine
- * @param {{vram_size: (number|undefined), level: (string|undefined), scanouts: (number|undefined), renderer: (Object|undefined)}} options
+ * @param {{vram_size: (number|undefined), level: (string|undefined), venus_core14: (boolean|undefined), scanouts: (number|undefined), renderer: (Object|undefined)}} options
  *     renderer: the channel to GX (the page's or a test's), which 3D needs
  */
 export function VirtioGPU(machine, options)
@@ -352,6 +359,7 @@ export function VirtioGPU(machine, options)
     {
         throw new Error("virtio_gpu: level " + this.level + " needs a renderer (WebGPU)");
     }
+    this.hostmem_size = host_visible_size(this.level, options.venus_core14) || HOST_VISIBLE_SIZE;
     this.num_scanouts = Math.max(1, Math.min(MAX_SCANOUTS, options.scanouts || 1));
 
     // The VGA core: legacy VGA, VBE and the frame buffer (BAR0); this device
@@ -387,7 +395,9 @@ export function VirtioGPU(machine, options)
     /** @type {Virgl} 3D, at the virgl level */
     this.virgl = LEVELS[this.level].three_d ? new Virgl(this, /** @type {!Object} */ (options.renderer), !!LEVELS[this.level].gl43) : null;
     /** @type {Venus} Vulkan, at level venus */
-    this.venus = LEVELS[this.level].venus ? new Venus(this, new VulkanModel({ host_visible_size: VENUS_MEMORY_SIZE, gpu: this })) : null;
+    this.venus = LEVELS[this.level].venus ? new Venus(this, new VulkanModel({
+        host_visible_size: this.hostmem_size - (16 << 20), gpu: this, guest_private_data: true,
+    })) : null;
     /** @type {!Array<!Object>} the kinds of context besides virgl's, each of
      * its capsets (CONTEXT_INIT): Venus (docs/plan/gfxstream-plan.md G1) */
     /** @type {Gfxstream} gfxstream's contexts, at level gfxstream */
@@ -415,7 +425,6 @@ export function VirtioGPU(machine, options)
     // read back into it before their fences complete
     this.hostmem_region = -1;
     this.hostmem_backing = 0;
-    this.hostmem_size = host_visible_size(this.level) || HOST_VISIBLE_SIZE;
     /** @type {Uint32Array} pages written and not yet uploaded, as taken from the core */
     this.hostmem_pending = null;
     /** @type {!Map<number, (!Resource3D|!VenusBlob)>} the mapped blobs, by resource id */
@@ -1087,6 +1096,8 @@ VirtioGPU.prototype.unmap_blob = function(id)
 {
     const r = this.mapped.get(id);
     if(!r) return this.error(RESP_ERR_INVALID_RESOURCE_ID, CMD_RESOURCE_UNMAP_BLOB);
+    // Upload guest writes while this blob still owns its BAR range.
+    if(r.kind && r.memory) this.upload_hostmem();
     this.mapped.delete(id);
     r.map_offset = -1;
     return this.ok();
@@ -1969,6 +1980,7 @@ VirtioGPU.prototype.get_state = function()
         this.restored_requests || this.pending.filter(e => typeof e.request["head"] === "number").map(e => [e.request["head"],
             e.bytes.slice(0, HEADER_SIZE), e.response, e.ready, e.hold, e.submission && kind ? kind.save_submission(e.submission) : null]),
         pipes,
+        ...(this.venus && this.hostmem_size !== VENUS_HOST_VISIBLE_SIZE ? [this.hostmem_size] : []),
     ];
 };
 
@@ -1983,6 +1995,8 @@ VirtioGPU.prototype.set_state = function(state)
         throw new Error("virtio_gpu: the snapshot is from level " + state[1] + " with " + state[2] +
             " displays; this device has level " + this.level + " with " + this.num_scanouts);
     }
+    if(this.venus && (state[18] ?? VENUS_HOST_VISIBLE_SIZE) !== this.hostmem_size)
+        throw new Error("virtio_gpu: incompatible Venus host visible memory size");
     this.vga.set_state(state[3]);
     this.virtio["set_transport"](state[4]);
     this.forget_requests();

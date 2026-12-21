@@ -1,0 +1,5 @@
+dEQP-VK.clipping.complementarity.1
+dEQP-VK.clipping.complementarity.4
+dEQP-VK.clipping.complementarity.8
+dEQP-VK.clipping.user_defined.clip_cull_distance.vert.8
+dEQP-VK.clipping.user_defined.clip_cull_distance.vert.8_fragmentshader_read

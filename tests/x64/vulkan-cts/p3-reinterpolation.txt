@@ -1,0 +1,2 @@
+dEQP-VK.pipeline.monolithic.multisample_interpolation.reinterpolation_consistency.interpolate_at_centroid
+dEQP-VK.pipeline.monolithic.multisample_interpolation.reinterpolation_consistency.interpolate_at_sample

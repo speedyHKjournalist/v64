@@ -1,0 +1,3 @@
+dEQP-VK.api.device_init.create_device_global_priority_khr.basic
+dEQP-VK.api.device_init.create_device_global_priority_query_khr.basic
+dEQP-VK.api.info.get_physical_device_properties2.features.global_priority_query_features

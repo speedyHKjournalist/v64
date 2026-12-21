@@ -1,0 +1,43 @@
+#version 450
+#extension GL_KHR_memory_scope_semantics : require
+#pragma use_vulkan_memory_model
+
+layout(local_size_x = 2, local_size_y = 2) in;
+layout(set = 0, binding = 0, std430) buffer Results { uint words[]; } results;
+shared uint localValue;
+shared uint peerValues[4];
+
+void main()
+{
+    uint lane = gl_LocalInvocationIndex;
+    uint group = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    uint slot = 8u + group * 4u + lane;
+    uint saved = results.words[slot];
+    results.words[slot] = 0u;
+    peerValues[lane] = saved;
+    uint payload = 0u;
+    if(lane == 0u)
+    {
+        localValue = 100u + group;
+        results.words[4u + group] = 37u + group;
+        atomicStore(results.words[group], 1u, gl_ScopeDevice,
+            gl_StorageSemanticsBuffer | gl_StorageSemanticsShared, gl_SemanticsRelease | gl_SemanticsMakeAvailable);
+    }
+    else if(atomicLoad(results.words[group], gl_ScopeDevice,
+        gl_StorageSemanticsBuffer | gl_StorageSemanticsShared, gl_SemanticsAcquire | gl_SemanticsMakeVisible) == 1u)
+    {
+        payload = localValue + results.words[4u + group];
+    }
+    if((group & 1u) != 0u)
+    {
+        controlBarrier(gl_ScopeWorkgroup, gl_ScopeDevice, gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+            gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible);
+        payload += peerValues[(lane + 3u) & 3u];
+    }
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeDevice, gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+        gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible);
+    uint peer = peerValues[(lane + 3u) & 3u];
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeDevice, gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+        gl_SemanticsAcquireRelease | gl_SemanticsMakeAvailable | gl_SemanticsMakeVisible);
+    results.words[slot] = saved + peer + payload;
+}

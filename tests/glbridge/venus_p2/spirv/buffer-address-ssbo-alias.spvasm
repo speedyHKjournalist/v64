@@ -1,0 +1,82 @@
+; A single invocation reads its ordinary buffer write through a physical
+; pointer, then reads its physical store through the ordinary descriptor.
+OpCapability Shader
+OpCapability PhysicalStorageBufferAddresses
+OpExtension "SPV_KHR_physical_storage_buffer"
+OpMemoryModel PhysicalStorageBuffer64 GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %words ArrayStride 4
+OpDecorate %storage Block
+OpMemberDecorate %storage 0 Offset 0
+OpMemberDecorate %storage 0 Coherent
+OpDecorate %data DescriptorSet 0
+OpDecorate %data Binding 0
+OpDecorate %data Aliased
+OpDecorate %physical_block Block
+OpMemberDecorate %physical_block 0 Offset 0
+OpMemberDecorate %physical_block 1 Offset 4
+OpMemberDecorate %physical_block 2 Offset 8
+OpMemberDecorate %physical_block 0 Coherent
+OpMemberDecorate %physical_block 2 Coherent
+OpDecorate %location Aliased
+OpDecorate %args Block
+OpMemberDecorate %args 0 Offset 0
+OpMemberDecorate %args 1 Offset 8
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%v2 = OpTypeVector %u32 2
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%semantics = OpConstant %u32 72
+%words = OpTypeRuntimeArray %u32
+%storage = OpTypeStruct %words
+%storage_ptr = OpTypePointer StorageBuffer %storage
+%words_ptr = OpTypePointer StorageBuffer %words
+%word_ptr = OpTypePointer StorageBuffer %u32
+%physical_block = OpTypeStruct %u32 %u32 %u32
+%physical = OpTypePointer PhysicalStorageBuffer %physical_block
+%physical_word = OpTypePointer PhysicalStorageBuffer %u32
+%check_fn = OpTypeFunction %void %physical %u32
+%args = OpTypeStruct %v2 %u32
+%args_ptr = OpTypePointer PushConstant %args
+%address_ptr = OpTypePointer PushConstant %v2
+%seed_ptr = OpTypePointer PushConstant %u32
+%data = OpVariable %storage_ptr StorageBuffer
+%push = OpVariable %args_ptr PushConstant
+%check = OpFunction %void None %check_fn
+%location = OpFunctionParameter %physical
+%seed = OpFunctionParameter %u32
+%body = OpLabel
+%array = OpAccessChain %words_ptr %data %zero
+%ordinary = OpAccessChain %word_ptr %array %zero
+%bda = OpAccessChain %physical_word %location %zero
+OpStore %ordinary %seed
+OpControlBarrier %two %two %semantics
+%observed_bda = OpLoad %u32 %bda Aligned 4
+%updated = OpIAdd %u32 %observed_bda %three
+OpStore %bda %updated Aligned 4
+OpControlBarrier %two %two %semantics
+%observed_ssbo = OpLoad %u32 %ordinary
+%bda_result = OpAccessChain %physical_word %location %two
+%ordinary_result = OpAccessChain %word_ptr %array %one
+%length_result = OpAccessChain %word_ptr %array %three
+%length = OpArrayLength %u32 %data 0
+OpStore %bda_result %observed_ssbo Aligned 4
+OpStore %ordinary_result %observed_bda
+OpStore %length_result %length
+OpReturn
+OpFunctionEnd
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%p_addr = OpAccessChain %address_ptr %push %zero
+%p_seed = OpAccessChain %seed_ptr %push %one
+%bits = OpLoad %v2 %p_addr
+%initial = OpLoad %u32 %p_seed
+%ptr = OpBitcast %physical %bits
+%call = OpFunctionCall %void %check %ptr %initial
+OpReturn
+OpFunctionEnd

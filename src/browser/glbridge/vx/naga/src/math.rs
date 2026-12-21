@@ -96,7 +96,9 @@ fn scalars(module: &mut naga::Module, function: &mut Function) {
     for (&(h, fun, arg, arg1, arg2), scalar) in found.iter().zip(&scalar_of) {
         let Some(scalar) = *scalar else { continue };
         let ty = module.types.insert(Type { name: None, inner: TypeInner::Vector { size: VectorSize::Bi, scalar } }, Span::UNDEFINED);
-        let zero = f.expressions.append(Expression::Literal(naga::Literal::F32(0.0)), Span::UNDEFINED);
+        let zero = f.expressions.append(Expression::Literal(if scalar.width == 2 {
+            naga::Literal::F16(half::f16::ZERO)
+        } else { naga::Literal::F32(0.0) }), Span::UNDEFINED);
         moves.push((zero, first));
         let mut wrap = |x: Handle<Expression>| {
             let c = f.expressions.append(Expression::Compose { ty, components: alloc::vec![x, zero] }, Span::UNDEFINED);
@@ -156,12 +158,35 @@ fn guards(module: &naga::Module, function: &mut Function) {
         id
     };
     let math = |fun, arg, arg1| Expression::Math { fun, arg, arg1, arg2: None, arg3: None };
-    let literal = |v: f32| Expression::Literal(naga::Literal::F32(v));
     for &(h, fun, arg, arg1) in &found {
+        let Some(resolution) = &resolutions[arg.index()] else { continue };
+        let half = matches!(resolution.inner_with(&module.types),
+            TypeInner::Scalar(s) | TypeInner::Vector { scalar: s, .. } if s.width == 2);
+        let literal = |v: f32| Expression::Literal(if half {
+            naga::Literal::F16(half::f16::from_f32(v))
+        } else { naga::Literal::F32(v) });
         let (condition, accept, reject) = if fun == MathFunction::Atan2 {
             let Some(x) = arg1 else { continue };
             let half_pi = add(&mut f, &mut moves, literal(core::f32::consts::FRAC_PI_2), first);
-            let original = add(&mut f, &mut moves, math(MathFunction::Atan2, arg, Some(x)), h);
+            // Reduce both arguments by the same power of two before the
+            // reciprocal of a large denominator can flush to zero on Metal.
+            let Some(size) = size_of(x) else { continue };
+            let mut shaped = |value| {
+                let value = add(&mut f, &mut moves, literal(value), first);
+                match size {
+                    Some(size) => add(&mut f, &mut moves, Expression::Splat { size, value }, h),
+                    None => value,
+                }
+            };
+            let limit = shaped(if half { 8192.0 } else { f32::from_bits(252 << 23) });
+            let quarter = shaped(0.25);
+            let one = shaped(1.0);
+            let magnitude = add(&mut f, &mut moves, math(MathFunction::Abs, x, None), h);
+            let large = add(&mut f, &mut moves, Expression::Binary { op: BinaryOperator::Greater, left: magnitude, right: limit }, h);
+            let scale = add(&mut f, &mut moves, Expression::Select { condition: large, accept: quarter, reject: one }, h);
+            let y_scaled = add(&mut f, &mut moves, Expression::Binary { op: BinaryOperator::Multiply, left: arg, right: scale }, h);
+            let x_scaled = add(&mut f, &mut moves, Expression::Binary { op: BinaryOperator::Multiply, left: x, right: scale }, h);
+            let original = add(&mut f, &mut moves, math(MathFunction::Atan2, y_scaled, Some(x_scaled)), h);
             let zero = add(&mut f, &mut moves, Expression::Binary { op: BinaryOperator::Subtract, left: x, right: x }, h);
             let at_zero = add(&mut f, &mut moves, Expression::Binary { op: BinaryOperator::Equal, left: x, right: zero }, h);
             let sign = add(&mut f, &mut moves, math(MathFunction::Sign, arg, None), h);
@@ -187,6 +212,54 @@ fn guards(module: &naga::Module, function: &mut Function) {
     }
 }
 
+/// A host float clamp before conversion rounds INT_MAX down to
+/// 2147483520 and UINT_MAX down to 4294967040. Select the integer limit
+/// above the representable range without changing the last in-range float.
+fn integer_limits(module: &naga::Module, function: &mut Function) {
+    use naga::{Literal, ScalarKind};
+    let mut types = naga::front::Typifier::new();
+    let context = naga::proc::ResolveContext::with_locals(module, &function.local_variables, &function.arguments);
+    let mut f = function.clone();
+    let mut moves = Vec::new();
+    let Some((first, _)) = function.expressions.iter().next() else { return };
+    for (h, e) in function.expressions.iter() {
+        let Expression::As { expr, kind: kind @ (ScalarKind::Sint | ScalarKind::Uint), convert: Some(4) } = *e else { continue };
+        if types.grow(expr, &function.expressions, &context).is_err() { return; }
+        let (size, scalar) = match *types.get(expr, &module.types) {
+            TypeInner::Scalar(s) => (None, s),
+            TypeInner::Vector { scalar, size } => (Some(size), scalar),
+            _ => continue,
+        };
+        if !matches!(scalar, naga::Scalar::F16 | naga::Scalar::F32) { continue; }
+        // A direct half-to-integer conversion can clamp infinities to
+        // +/-65504. Widen exactly before applying the 32-bit bounds.
+        let expr = if scalar.width == 2 {
+            let wide = f.expressions.append(Expression::As { expr, kind: ScalarKind::Float, convert: Some(4) }, Span::UNDEFINED);
+            moves.push((wide, h));
+            wide
+        } else { expr };
+        let mut number = |v| {
+            let id = f.expressions.append(Expression::Literal(v), Span::UNDEFINED);
+            moves.push((id, first));
+            if let Some(size) = size {
+                let vector = f.expressions.append(Expression::Splat { size, value: id }, Span::UNDEFINED);
+                moves.push((vector, h));
+                vector
+            } else { id }
+        };
+        let signed = kind == ScalarKind::Sint;
+        let limit = number(Literal::F32(if signed { 2147483648.0 } else { 4294967296.0 }));
+        let accept = number(if signed { Literal::I32(i32::MAX) } else { Literal::U32(u32::MAX) });
+        let condition = f.expressions.append(Expression::Binary {
+            op: BinaryOperator::GreaterEqual, left: expr, right: limit,
+        }, Span::UNDEFINED);
+        let reject = f.expressions.append(Expression::As { expr, kind, convert: Some(4) }, Span::UNDEFINED);
+        moves.extend([(condition, h), (reject, h)]);
+        f.expressions[h] = Expression::Select { condition, accept, reject };
+    }
+    if !moves.is_empty() && crate::remap::place(&mut f, &moves) { *function = f; }
+}
+
 /// The module's outer products made matrices of columns, and modf's and frexp's result types registered
 pub fn lower(module: &mut naga::Module) {
     let any = |f: &Function, which: &[MathFunction]| f.expressions.iter().any(|(_, e)| matches!(e, Expression::Math { fun, .. } if which.contains(fun)));
@@ -204,6 +277,7 @@ pub fn lower(module: &mut naga::Module) {
         fix(module, &mut f);
         scalars(module, &mut f);
         guards(module, &mut f);
+        integer_limits(module, &mut f);
         module.functions[h] = f;
     }
     for e in 0..module.entry_points.len() {
@@ -211,6 +285,7 @@ pub fn lower(module: &mut naga::Module) {
         fix(module, &mut f);
         scalars(module, &mut f);
         guards(module, &mut f);
+        integer_limits(module, &mut f);
         module.entry_points[e].function = f;
     }
 }

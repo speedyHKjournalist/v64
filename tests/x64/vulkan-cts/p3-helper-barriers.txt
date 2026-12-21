@@ -1,0 +1,9 @@
+dEQP-VK.subgroups.basic.framebuffer.subgroupbarrier_fragment
+dEQP-VK.subgroups.basic.framebuffer.subgroupmemorybarrier_fragment
+dEQP-VK.subgroups.basic.framebuffer.subgroupmemorybarrierbuffer_fragment
+dEQP-VK.subgroups.basic.framebuffer.subgroupmemorybarrierimage_fragment
+dEQP-VK.subgroups.basic.graphics.subgroupbarrier
+dEQP-VK.subgroups.basic.graphics.subgroupelect
+dEQP-VK.subgroups.basic.graphics.subgroupmemorybarrier
+dEQP-VK.subgroups.basic.graphics.subgroupmemorybarrierbuffer
+dEQP-VK.subgroups.basic.graphics.subgroupmemorybarrierimage

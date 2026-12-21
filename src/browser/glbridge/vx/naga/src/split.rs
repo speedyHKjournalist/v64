@@ -79,6 +79,45 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             _ => {}
         }
     }
+    // A Vulkan combined descriptor may already be expressed as two
+    // independent UniformConstant variables sharing a set and binding.
+    // Give the sampler the same odd host slot used by the normal split.
+    if let Some(sampler) = sampler_type {
+        let mut sets = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        let mut pointers = BTreeMap::new();
+        let mut images = Vec::new();
+        let mut samplers = Vec::new();
+        let mut image_types = Vec::new();
+        for i in &instructions {
+            match op(i) {
+                OP_DECORATE if i.len() == 4 && i[2] == DECORATION_DESCRIPTOR_SET => { sets.insert(i[1], i[3]); }
+                OP_DECORATE if i.len() == 4 && i[2] == DECORATION_BINDING => { bindings.insert(i[1], i[3]); }
+                25 => image_types.push(i[1]),
+                OP_TYPE_POINTER if i[2] == UNIFORM_CONSTANT => { pointers.insert(i[1], i[3]); }
+                OP_VARIABLE if i[3] == UNIFORM_CONSTANT => {
+                    if let Some(ty) = pointers.get(&i[1]) {
+                        if *ty == sampler { samplers.push(i[2]); }
+                        if image_types.contains(ty) { images.push(i[2]); }
+                    }
+                }
+                _ => (),
+            }
+        }
+        samplers.retain(|s| bindings.get(s).is_some_and(|b| *b < SAMPLER_BINDING) &&
+            images.iter().any(|i| sets.get(s) == sets.get(i) && bindings.get(s) == bindings.get(i)));
+        if !samplers.is_empty() {
+            let mut out = words.to_vec();
+            let mut offset = 5;
+            for i in &instructions {
+                if op(i) == OP_DECORATE && i.len() == 4 && i[2] == DECORATION_BINDING && samplers.contains(&i[1]) {
+                    out[offset + 3] += SAMPLER_BINDING;
+                }
+                offset += i.len();
+            }
+            return split(&out);
+        }
+    }
     if sampled.is_empty() {
         return words.to_vec();
     }
@@ -108,7 +147,8 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             }
         }
     }
-    if variables.is_empty() && !instructions.iter().any(|i| op(i) == OP_FUNCTION_PARAMETER && pointers.contains_key(&i[1])) {
+    if variables.is_empty() && !instructions.iter().any(|i| op(i) == OP_FUNCTION_PARAMETER &&
+        (pointers.contains_key(&i[1]) || sampled.contains_key(&i[1]))) {
         return words.to_vec();
     }
 
@@ -166,9 +206,15 @@ pub fn split(words: &[u32]) -> Vec<u32> {
     }
     let mut new_variables = BTreeMap::new(); // combined variable -> (new type, sampler variable, sampler variable's type)
     let mut parameters = BTreeMap::new(); // combined parameter -> the same pair, local to its function
+    // A sampled image passed by value must cross a call as two handles.
+    // Keep its pair for forwarding and recombine only at the sampling site.
+    let mut values = BTreeMap::new();
     let mut function_types = BTreeMap::new();
     for i in &instructions {
         match op(i) {
+            OP_FUNCTION_PARAMETER if sampled.contains_key(&i[1]) => {
+                values.insert(i[2], (i[1], fresh(), fresh()));
+            }
             OP_VARIABLE | OP_FUNCTION_PARAMETER => {
                 if let Some(&(image_pointer, sampler_pointer)) = pointer_types.get(&i[1]) {
                     let pair = (image_pointer, fresh(), sampler_pointer);
@@ -176,10 +222,11 @@ pub fn split(words: &[u32]) -> Vec<u32> {
                     else if op(i) == OP_FUNCTION_PARAMETER { parameters.insert(i[2], pair); }
                 }
             }
-            OP_TYPE_FUNCTION if i[3..].iter().any(|t| pointer_types.contains_key(t)) => {
+            OP_TYPE_FUNCTION if i[3..].iter().any(|t| pointer_types.contains_key(t) || sampled.contains_key(t)) => {
                 let mut operands = i[1..3].to_vec();
                 for ty in &i[3..] {
                     if let Some(&(image, sampler)) = pointer_types.get(ty) { operands.extend([image, sampler]); }
+                    else if let Some(&image) = sampled.get(ty) { operands.extend([image, sampler]); }
                     else { operands.push(*ty); }
                 }
                 function_types.insert(i[1], instruction(OP_TYPE_FUNCTION, &operands));
@@ -187,6 +234,7 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             _ => {}
         }
     }
+    let parameters_by_value: alloc::collections::BTreeSet<_> = values.keys().copied().collect();
     // decorations of the samplers: the variable's set, its binding + SAMPLER_BINDING
     let mut decorations: Vec<Vec<u32>> = Vec::new();
     for i in &instructions {
@@ -244,6 +292,11 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             // (made again before the first function)
             OP_VARIABLE if new_variables.contains_key(&i[2]) => {}
             OP_TYPE_FUNCTION if function_types.contains_key(&i[1]) => {}
+            OP_FUNCTION_PARAMETER if values.contains_key(&i[2]) => {
+                let (_, image_arg, sampler_arg) = values[&i[2]];
+                out.extend(instruction(OP_FUNCTION_PARAMETER, &[sampled[&i[1]], image_arg]));
+                out.extend(instruction(OP_FUNCTION_PARAMETER, &[sampler, sampler_arg]));
+            }
             OP_FUNCTION_PARAMETER if parameters.contains_key(&i[2]) => {
                 let (image_pointer, sampler_parameter, sampler_pointer) = parameters[&i[2]];
                 out.extend(instruction(OP_FUNCTION_PARAMETER, &[image_pointer, i[2]]));
@@ -252,6 +305,10 @@ pub fn split(words: &[u32]) -> Vec<u32> {
             OP_FUNCTION_CALL => {
                 let mut operands = i[1..4].to_vec();
                 for argument in &i[4..] {
+                    if let Some(&(_, image_arg, sampler_arg)) = values.get(argument) {
+                        operands.extend([image_arg, sampler_arg]);
+                        continue;
+                    }
                     operands.push(*argument);
                     if let Some(&(_, twin, _)) = new_variables.get(argument).or_else(|| parameters.get(argument)) { operands.push(twin); }
                     else if let Some(&twin) = chains.get(argument) { operands.push(twin); }
@@ -277,11 +334,74 @@ pub fn split(words: &[u32]) -> Vec<u32> {
                 let (loaded_image, loaded_sampler) = (fresh(), fresh());
                 out.extend(instruction(OP_LOAD, &[image, loaded_image, i[3]]));
                 out.extend(instruction(OP_LOAD, &[sampler, loaded_sampler, sampler_pointer]));
+                values.insert(i[2], (i[1], loaded_image, loaded_sampler));
                 out.extend(instruction(OP_SAMPLED_IMAGE, &[i[1], i[2], loaded_image, loaded_sampler]));
+            }
+            OP_SAMPLED_IMAGE => {
+                values.insert(i[2], (i[1], i[3], i[4]));
+                out.extend_from_slice(i);
+            }
+            // OpSampledImage results must be consumed in the defining block.
+            87..=94 | 96 | 97 | 100 | 105 | 305..=312 | 314 | 315 if parameters_by_value.contains(&i[3]) => {
+                let (ty, image_arg, sampler_arg) = values[&i[3]];
+                let id = fresh();
+                out.extend(instruction(OP_SAMPLED_IMAGE, &[ty, id, image_arg, sampler_arg]));
+                let mut operands = i[1..].to_vec();
+                operands[2] = id;
+                out.extend(instruction(o, &operands));
             }
             _ => out.extend_from_slice(i),
         }
     }
     out[3] = bound;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwards_sampled_values_and_recombines_in_each_block() {
+        let mut input = vec![0x07230203, 0x10000, 0, 40, 0];
+        for (op, args) in [
+            (OP_TYPE_SAMPLED_IMAGE, &[2, 1][..]),
+            (OP_TYPE_FUNCTION, &[3, 4, 2, 5]),
+            (OP_FUNCTION, &[4, 6, 0, 3]),
+            (OP_FUNCTION_PARAMETER, &[2, 7]),
+            (OP_FUNCTION_PARAMETER, &[5, 8]),
+            (248, &[9]),
+            (OP_FUNCTION_CALL, &[4, 10, 11, 7, 8]),
+            (87, &[4, 12, 7, 8]),
+            (249, &[13]),
+            (248, &[13]),
+            (87, &[4, 14, 7, 8]),
+        ] {
+            input.extend(instruction(op, args));
+        }
+        let output = split(&input);
+        let mut body = &output[5..];
+        let mut handles = Vec::new();
+        let mut samples = Vec::new();
+        while !body.is_empty() {
+            let (inst, rest) = body.split_at((body[0] >> 16) as usize);
+            body = rest;
+            match inst[0] & 0xffff {
+                OP_FUNCTION_PARAMETER if inst[1] != 5 => handles.push(inst[2]),
+                OP_FUNCTION_CALL => {
+                    assert_eq!(handles.len(), 2);
+                    assert_eq!(&inst[4..], &[handles[0], handles[1], 8]);
+                }
+                OP_SAMPLED_IMAGE => {
+                    assert_eq!(&inst[3..], handles.as_slice());
+                    assert_eq!(body[0] & 0xffff, 87);
+                    assert_eq!(body[3], inst[2]);
+                    samples.push(inst[2]);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(samples.len(), 2);
+        assert_ne!(samples[0], samples[1]);
+    }
 }

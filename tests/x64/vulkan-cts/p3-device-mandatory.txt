@@ -1,0 +1,6 @@
+dEQP-VK.info.device_mandatory_features
+dEQP-VK.info.device_extension_dependencies
+dEQP-VK.info.device_extension_supported
+dEQP-VK.info.instance_extension_dependencies
+dEQP-VK.info.instance_extension_device_functions
+dEQP-VK.info.memory_limits

@@ -1,0 +1,2 @@
+dEQP-VK.spirv_assembly.instruction.compute.multiple_shaders.shader1
+dEQP-VK.spirv_assembly.instruction.compute.multiple_shaders.shader2

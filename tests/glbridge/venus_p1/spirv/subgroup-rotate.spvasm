@@ -1,0 +1,73 @@
+OpCapability Shader
+OpCapability GroupNonUniform
+OpCapability GroupNonUniformBallot
+OpCapability GroupNonUniformRotateKHR
+OpExtension "SPV_KHR_subgroup_rotate"
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %id %wg %lane_in %size_in %input %output
+OpExecutionMode %main LocalSize 130 1 1
+OpDecorate %id BuiltIn GlobalInvocationId
+OpDecorate %wg BuiltIn WorkgroupId
+OpDecorate %lane_in BuiltIn SubgroupLocalInvocationId
+OpDecorate %size_in BuiltIn SubgroupSize
+OpDecorate %words ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %input DescriptorSet 0
+OpDecorate %input Binding 0
+OpDecorate %input NonWritable
+OpDecorate %output DescriptorSet 0
+OpDecorate %output Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%v3 = OpTypeVector %u32 3
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%four = OpConstant %u32 4
+%five = OpConstant %u32 5
+%words = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %words
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_word = OpTypePointer StorageBuffer %u32
+%ptr_id = OpTypePointer Input %v3
+%ptr_input = OpTypePointer Input %u32
+%id = OpVariable %ptr_id Input
+%wg = OpVariable %ptr_id Input
+%lane_in = OpVariable %ptr_input Input
+%size_in = OpVariable %ptr_input Input
+%input = OpVariable %ptr_block StorageBuffer
+%output = OpVariable %ptr_block StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%gid = OpLoad %v3 %id
+%x = OpCompositeExtract %u32 %gid 0
+%wg_id = OpLoad %v3 %wg
+%wg_x = OpCompositeExtract %u32 %wg_id 0
+%lane = OpLoad %u32 %lane_in
+%size = OpLoad %u32 %size_in
+%first = OpGroupNonUniformBroadcastFirst %u32 %three %x
+%in_ptr = OpAccessChain %ptr_word %input %zero %x
+%value = OpLoad %u32 %in_ptr
+%out_base = OpIMul %u32 %x %five
+%lane_field = OpIAdd %u32 %out_base %one
+%size_field = OpIAdd %u32 %out_base %two
+%result_field = OpIAdd %u32 %out_base %three
+%out_first = OpAccessChain %ptr_word %output %zero %out_base
+%out_lane = OpAccessChain %ptr_word %output %zero %lane_field
+%out_size = OpAccessChain %ptr_word %output %zero %size_field
+%out_result = OpAccessChain %ptr_word %output %zero %result_field
+OpStore %out_first %first
+OpStore %out_lane %lane
+OpStore %out_size %size
+%delta = OpIAdd %u32 %wg_x %one
+%full = OpGroupNonUniformRotateKHR %u32 %three %value %delta
+%clustered = OpGroupNonUniformRotateKHR %u32 %three %value %delta %four
+%cluster_field = OpIAdd %u32 %out_base %four
+%out_clustered = OpAccessChain %ptr_word %output %zero %cluster_field
+OpStore %out_result %full
+OpStore %out_clustered %clustered
+OpReturn
+OpFunctionEnd

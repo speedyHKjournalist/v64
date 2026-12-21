@@ -7,7 +7,7 @@
 // The browser half of tests/x64/gpu_remote_renderer.mjs: the SVGA renderer,
 // on this page's WebGPU, for a device in a node process at the other end of
 // the WebSocket. The frame format is described there.
-const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11 };
+const TYPES = { submit: 1, reset: 2, write: 3, done: 4, lost: 5, ready: 6, submit_gx: 7, log: 8, submit_vx: 9, caps: 10, hello: 11, webgpu_info: 12, serial_dispatches: 13, helper_query_draws: 14, timestamp_writes: 15, ordered_indirect: 16, ordered_draws: 17, ordered_colors: 18 };
 // the renderer's warnings go to the harness, for its log
 for(const method of ["warn", "error"])
 {
@@ -21,9 +21,35 @@ for(const method of ["warn", "error"])
     };
 }
 const status = document.getElementById("status");
-const socket = new WebSocket(new URLSearchParams(location.search).get("ws"));
+const params = new URLSearchParams(location.search);
+const socket = new WebSocket(params.get("ws"));
 socket.binaryType = "arraybuffer";
 let to_renderer = null;
+let report_webgpu = params.has("webgpu_info");
+const serial_compute = params.has("serial_compute");
+const helper_query = params.has("helper_query");
+let previous_serial_count = 0;
+let previous_helper_count = 0;
+const properties = value => {
+    const result = {};
+    for(const key in value)
+    {
+        if(["number", "string", "boolean"].includes(typeof value[key])) result[key] = value[key];
+    }
+    return result;
+};
+const send_webgpu_info = device => {
+    const { adapter } = renderer.executor;
+    const data = {
+        adapter: properties(device.adapterInfo || adapter?.info),
+        adapterFeatures: Array.from(adapter?.features || []).sort(),
+        adapterLimits: properties(adapter?.limits),
+        features: Array.from(device.features).sort(),
+        limits: properties(device.limits),
+        userAgent: navigator.userAgent,
+    };
+    socket.send(new Uint8Array([TYPES.webgpu_info, ...new TextEncoder().encode(JSON.stringify(data))]));
+};
 const send = (type, number, bytes) => {
     const message = new Uint8Array(5 + (bytes ? bytes.length : 0));
     message[0] = type;
@@ -46,6 +72,39 @@ const renderer = V86SVGARenderer({
         if(message.type === "write") send(TYPES.write, message.offset, message.bytes);
         else if(message.type === "done")
         {
+            if(serial_compute && renderer.vx)
+            {
+                const count = renderer.vx.stats.serialDispatches || 0;
+                if(count > previous_serial_count) send(TYPES.serial_dispatches, count - previous_serial_count);
+                previous_serial_count = count;
+            }
+            if(helper_query && renderer.vx)
+            {
+                const count = renderer.vx.stats.helperQueryDraws || 0;
+                if(count > previous_helper_count) send(TYPES.helper_query_draws, count - previous_helper_count);
+                previous_helper_count = count;
+            }
+            if(report_webgpu && renderer.vx)
+            {
+                report_webgpu = false;
+                send_webgpu_info(renderer.executor.device);
+            }
+            if(params.has("gpu_timestamps") && renderer.vx)
+            {
+                const count = renderer.vx.stats.timestampWrites || 0;
+                if(count > previous_timestamp_count) send(TYPES.timestamp_writes, count - previous_timestamp_count);
+                previous_timestamp_count = count;
+            }
+            const ordered_indirect = renderer.vx?.stats.stageOrderedIndirectCommands || 0;
+            if(ordered_indirect > previous_ordered_indirect)
+                send(TYPES.ordered_indirect, ordered_indirect - previous_ordered_indirect);
+            previous_ordered_indirect = ordered_indirect;
+            const ordered = renderer.vx?.stats.stageOrderedDraws || 0;
+            if(ordered > previous_ordered) send(TYPES.ordered_draws, ordered - previous_ordered);
+            previous_ordered = ordered;
+            const colors = renderer.vx?.stats.orderedColorDraws || 0;
+            if(colors > previous_colors) send(TYPES.ordered_colors, colors - previous_colors);
+            previous_colors = colors;
             const t = arrived.get(message.seq);
             if(t !== undefined)
             {
@@ -59,12 +118,38 @@ const renderer = V86SVGARenderer({
         else if(message.type === "caps") send(TYPES.caps, +!!message.present | +!!message.textureCompressionBC << 1);
     },
     listen: handler => { to_renderer = handler; },
-}, {});
-let batches = 0;
+}, { experimentalSerialCompute: serial_compute, experimentalPreciseOcclusion: params.has("precise_occlusion"),
+    experimentalHelperQuery: helper_query, experimentalFragmentClipDistance: params.has("clip_distances") });
+let batches = 0, previous_timestamp_count = 0, previous_ordered_indirect = 0, previous_ordered = 0, previous_colors = 0;
 globalThis.remoteSocket = socket;
-socket.onopen = () => {
+socket.onopen = async () => {
     status.textContent = "connected";
-    socket.send(new Uint8Array([TYPES.ready]));
+    if(!["maintenance4", "native_array_layers", "indirect_first_instance", "depth_clamp", "bc_textures", "bc_native", "clip_distances", "gpu_timestamps"].some(name => params.has(name)))
+    {
+        socket.send(new Uint8Array([TYPES.ready]));
+        return;
+    }
+    try
+    {
+        const device = await renderer.vulkanDevice();
+        let flags = 0;
+        if(device?.limits.maxBufferSize >= 2 ** 30) flags |= 1;
+        if(device?.limits.maxTextureArrayLayers >= 2048) flags |= 32;
+        if(device?.features.has("indirect-first-instance")) flags |= 64;
+        if(device?.features.has("shader-f16")) flags |= 128;
+        if(device?.features.has("depth-clip-control")) flags |= 2;
+        if(device?.features.has("texture-compression-bc")) flags |= 4;
+        if(device?.features.has("clip-distances")) flags |= 8;
+        if(device && !device.adapterInfo.isFallbackAdapter && ["texture-compression-bc", "texture-compression-bc-sliced-3d",
+            "texture-compression-unaligned", "texture-component-swizzle"].every(name => device.features.has(name))) flags |= 16;
+        if(device?.features.has("timestamp-query")) flags |= 256;
+        if(report_webgpu && device) send_webgpu_info(device);
+        socket.send(new Uint8Array([TYPES.ready, flags & 255, flags >>> 8]));
+    }
+    catch(error)
+    {
+        socket.send(new Uint8Array([TYPES.lost, ...new TextEncoder().encode(String(error))]));
+    }
 };
 socket.onmessage = event => {
     const bytes = new Uint8Array(event.data);

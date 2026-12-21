@@ -1,0 +1,18 @@
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -579,6 +579,15 @@
+    props->conformanceVersion.subminor = 0;
+    props->conformanceVersion.patch = 0;
+ 
++   /* Internal v86 candidate. Release only after this exact build passes
++    * the entire pinned Vulkan CTS with these properties. */
++   if (props->apiVersion >= VK_API_VERSION_1_4 &&
++       strcmp(device_name, "Virtio-GPU Venus (v86 WebGPU)") == 0) {
++      props->conformanceVersion = (VkConformanceVersion){ 1, 4, 7, 1 };
++      snprintf(props->driverInfo, sizeof(props->driverInfo),
++               "Mesa " PACKAGE_VERSION MESA_GIT_SHA1 " (v86 1.4 release candidate)");
++   }
++
+    vn_physical_device_init_uuids(physical_dev);
+ }
+ 

@@ -1,0 +1,164 @@
+{
+  "checks": {
+    "render": 3,
+    "devices": 83,
+    "transfer": 84
+  },
+  "internal": "passed",
+  "khronos": "not submitted",
+  "qualified": {
+    "runtime": "6025156dd29d128b4890458d03f664c61db4309857ca38cd6eb0667b2eedd426",
+    "icd": "8e6f500cca6bb13ee60dbae0f6e61ac4ac56358c7c58004d00edde313ae9dc9b",
+    "renderer": "d841ace67495c1cdc9c7f78758752c29db9b5277520524a460df7f867091eb40",
+    "configuration": "6e51f3707a04beb9d59361034e7280833826f214469078bb99c94634f2786644"
+  },
+  "guest": [
+    "Linux alpine 6.18.66-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-12-01 03:21:34 x86_64 Linux",
+    "3.24.4"
+  ],
+  "browser": "Google Chrome 159.0.8154.108",
+  "adapter": {
+    "vendor": "apple",
+    "architecture": "metal-3",
+    "device": "0x0000",
+    "description": "Apple M1 Pro",
+    "subgroupMinSize": 32,
+    "subgroupMaxSize": 32,
+    "isFallbackAdapter": false,
+    "driver": "Metal driver on macOS Version 27.3 (Build 26C62)",
+    "backend": "metal",
+    "type": "integrated GPU",
+    "powerPreference": "high-performance"
+  },
+  "cts": "1.4.7.1",
+  "binarySha256": "951a733bb2cb731fe2257ab1c19af3ec3ac7b98215d88d0ea95852d12e8fba40",
+  "master": "vk-default.txt",
+  "baseSeed": 0,
+  "fractions": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "counts": {
+    "NotSupported": 2827875,
+    "Pass": 387249
+  },
+  "requiredPassed": 24196,
+  "wsi": {
+    "acquire_drm_display": {
+      "NotSupported": 10
+    },
+    "android": {
+      "NotSupported": 4515
+    },
+    "direct": {
+      "NotSupported": 3647,
+      "Pass": 2
+    },
+    "direct_drm": {
+      "NotSupported": 3647,
+      "Pass": 2
+    },
+    "display": {
+      "NotSupported": 12
+    },
+    "display_control": {
+      "NotSupported": 4
+    },
+    "headless": {
+      "NotSupported": 3905,
+      "Pass": 123
+    },
+    "metal": {
+      "NotSupported": 4894
+    },
+    "wayland": {
+      "NotSupported": 4028
+    },
+    "win32": {
+      "NotSupported": 4029
+    },
+    "xcb": {
+      "NotSupported": 4029
+    },
+    "xlib": {
+      "NotSupported": 4029
+    }
+  },
+  "auditSha256": "fcac2558ae8e03e12ac3664b2a25bdd21570254f987849b94043bd48eaeda98f",
+  "guests": {
+    "legacy": {
+      "api": "1.1",
+      "casesPerDriver": 29,
+      "vxBatches": 64,
+      "wsi": {
+        "snapshotBytes": 57623476,
+        "platform": "headless",
+        "presented": [
+          "64x48",
+          "96x64"
+        ]
+      },
+      "baselineSha256": "6585f8a2e3acf17e2e62dc198fcb63d36099b42e7737c6856f7cedb82583dd56",
+      "rendererSha256": "6e53c8955c6b97ea1ee993a2de803d4b7785d83e1105fd9a2b63ed2cf2499ca8"
+    },
+    "candidate": {
+      "api": "1.4",
+      "casesPerDriver": 29,
+      "vxBatches": 64,
+      "wsi": {
+        "snapshotBytes": 60176333,
+        "platform": "headless",
+        "presented": [
+          "64x48",
+          "96x64"
+        ]
+      },
+      "baselineSha256": "4f04f9c14d745d48deb14f9ce9d44e3950d068c7cb8d6a751eb87c183d0548a1",
+      "rendererSha256": "a6cee22c8248a8a0d9898ba09735cd55910a45c23ea0af76b8c921b3eac390a6"
+    },
+    "auto": {
+      "api": "1.4",
+      "casesPerDriver": 29,
+      "vxBatches": 64,
+      "wsi": {
+        "snapshotBytes": 59996591,
+        "platform": "headless",
+        "presented": [
+          "64x48",
+          "96x64"
+        ]
+      },
+      "baselineSha256": "ba9c479a191aeeef43f1c8addc707dcebb2756f8b4630e27cfaeed277363e579",
+      "rendererSha256": "a6cee22c8248a8a0d9898ba09735cd55910a45c23ea0af76b8c921b3eac390a6"
+    },
+    "fallback": {
+      "api": "1.1",
+      "casesPerDriver": 29,
+      "vxBatches": 64,
+      "wsi": {
+        "snapshotBytes": 58933565,
+        "platform": "headless",
+        "presented": [
+          "64x48",
+          "96x64"
+        ]
+      },
+      "baselineSha256": "cb5f0ecaa17e11c7510195d46df7741ba1ed0ab8de07104cd2d2bf0a91246b83",
+      "rendererSha256": "62e22b2d76440264896522012db0bf060bebd012d257974bfca97674c21b0d6c"
+    }
+  }
+}

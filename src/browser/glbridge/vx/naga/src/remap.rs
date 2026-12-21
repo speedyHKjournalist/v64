@@ -154,11 +154,16 @@ pub fn place(function: &mut Function, moves: &[(H, H)]) -> bool {
     let count = function.expressions.len();
     let moved: BTreeMap<usize, usize> = moves.iter().map(|&(m, before)| (m.index(), before.index())).collect();
     // the order: each original expression after those moved before it
+    let handles: Vec<H> = function.expressions.iter().map(|(h, _)| h).collect();
+    let mut order = Vec::with_capacity(count);
     let mut before: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (&m, &b) in &moved {
-        before.entry(b).or_default().push(m);
+        if function.expressions[handles[m]].needs_pre_emit() {
+            order.push(m);
+        } else {
+            before.entry(b).or_default().push(m);
+        }
     }
-    let mut order = Vec::with_capacity(count);
     let mut group_start = Vec::from_iter(core::iter::repeat(0usize).take(count));
     for i in 0..count {
         if moved.contains_key(&i) {
@@ -182,7 +187,6 @@ pub fn place(function: &mut Function, moves: &[(H, H)]) -> bool {
             group_start[i] = p;
         }
     }
-    let handles: Vec<H> = function.expressions.iter().map(|(h, _)| h).collect();
     let at = |h: H| handles[position[h.index()]];
     // (the new handles are the old arena's, in order: handles[p] is the p-th)
     let mut arena: Arena<Expression> = Arena::new();

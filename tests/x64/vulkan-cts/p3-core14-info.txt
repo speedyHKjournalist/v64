@@ -1,0 +1,6 @@
+dEQP-VK.api.info.vulkan1p4.feature_bits_influence
+dEQP-VK.api.info.vulkan1p4.feature_extensions_consistency
+dEQP-VK.api.info.vulkan1p4.features
+dEQP-VK.api.info.vulkan1p4.properties
+dEQP-VK.api.info.vulkan1p4.property_extensions_consistency
+dEQP-VK.api.info.vulkan1p4_limits_validation.general

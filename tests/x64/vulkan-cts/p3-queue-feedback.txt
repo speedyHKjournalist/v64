@@ -1,0 +1,6 @@
+dEQP-VK.api.command_buffers.pool_reset_no_flags_res
+dEQP-VK.api.command_buffers.pool_reset_release_res
+dEQP-VK.api.command_buffers.pool_reset_reuse
+dEQP-VK.api.command_buffers.record_one_time_submit_primary
+dEQP-VK.api.command_buffers.submit_twice_primary
+dEQP-VK.api.command_buffers.submit_twice_secondary

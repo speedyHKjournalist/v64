@@ -1,0 +1,49 @@
+; Assemble and validate with --target-env vulkan1.3 (SPIR-V 1.6).
+OpCapability Shader
+%metadata = OpExtInstImport "NonSemantic.V86.Test.1"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vertex %position %tint
+OpDecorate %vertex BuiltIn VertexIndex
+OpDecorate %position BuiltIn Position
+OpDecorate %tint Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%i32 = OpTypeInt 32 1
+%f32 = OpTypeFloat 32
+%v4f = OpTypeVector %f32 4
+%in_i32 = OpTypePointer Input %i32
+%out_v4 = OpTypePointer Output %v4f
+%vertex = OpVariable %in_i32 Input
+%position = OpVariable %out_v4 Output
+%tint = OpVariable %out_v4 Output
+%i1 = OpConstant %i32 1
+%i2 = OpConstant %i32 2
+%f0 = OpConstant %f32 0
+%f1 = OpConstant %f32 1
+%f2 = OpConstant %f32 2
+%red = OpConstantComposite %v4f %f1 %f0 %f0 %f1
+%green = OpConstantComposite %v4f %f0 %f1 %f0 %f1
+%blue = OpConstantComposite %v4f %f0 %f0 %f1 %f1
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%i = OpLoad %i32 %vertex
+%comment = OpExtInst %void %metadata 1 %i
+%xshift = OpShiftLeftLogical %i32 %i %i1
+%xi = OpBitwiseAnd %i32 %xshift %i2
+%yi = OpBitwiseAnd %i32 %i %i2
+%xf = OpConvertSToF %f32 %xi
+%yf = OpConvertSToF %f32 %yi
+%xs = OpFMul %f32 %xf %f2
+%ys = OpFMul %f32 %yf %f2
+%x = OpFSub %f32 %xs %f1
+%y = OpFSub %f32 %ys %f1
+%pos = OpCompositeConstruct %v4f %x %y %f0 %f1
+OpStore %position %pos
+%weight = OpVectorTimesScalar %v4f %green %xf
+%weight_y = OpVectorTimesScalar %v4f %blue %yf
+%rgb = OpFAdd %v4f %weight %weight_y
+%base = OpVectorTimesScalar %v4f %red %f2
+%color = OpFAdd %v4f %rgb %base
+OpStore %tint %color
+OpReturn
+OpFunctionEnd

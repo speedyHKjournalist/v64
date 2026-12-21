@@ -1,0 +1,3 @@
+dEQP-VK.pipeline.monolithic.multisample_interpolation.nonuniform_interpolant_indexing.centroid
+dEQP-VK.pipeline.monolithic.multisample_interpolation.nonuniform_interpolant_indexing.offset
+dEQP-VK.pipeline.monolithic.multisample_interpolation.nonuniform_interpolant_indexing.sample

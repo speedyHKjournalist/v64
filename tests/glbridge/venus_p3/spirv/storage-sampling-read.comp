@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 1) uniform sampler2D payload;
+layout(set = 0, binding = 2, std430) buffer Capture { uint pixel[4]; } capture;
+void main()
+{
+    uint x = gl_GlobalInvocationID.x;
+    capture.pixel[x] = packUnorm4x8(texelFetch(payload, ivec2(int(x), 0), 0));
+}

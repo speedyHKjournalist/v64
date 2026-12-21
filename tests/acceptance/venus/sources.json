@@ -1,0 +1,54 @@
+{
+  "headers": {
+    "repository": "https://github.com/KhronosGroup/Vulkan-Headers",
+    "tag": "v1.4.354",
+    "commit": "01393c3df0e5285b54ee6527466513f9e614be94",
+    "files": {
+      "vk.xml": ["registry/vk.xml", "80e7394d0e787d6ec78b67aa324add6f96129fdd042ba640cc336a5481a208ee"]
+    },
+    "vendoredCoreHeaderSha256": "55c06a17793bb1a9d752aa0906116fff9d1fb74f5dd3896777b92f124c9637aa"
+  },
+  "venusXml": {
+    "repository": "https://github.com/KhronosGroup/Vulkan-Headers",
+    "tag": "v1.4.343",
+    "commit": "49f1a381e2aec33ef32adf4a377b5a39ec016ec4",
+    "files": {
+      "venus-vk.xml": ["registry/vk.xml", "f4b715cea005fa8e2deaa4333a70fc60a83b8d31202a21e6e17a0b46e3c335b9"]
+    }
+  },
+  "mesa": {
+    "repository": "https://gitlab.freedesktop.org/mesa/mesa",
+    "tag": "mesa-26.1.6",
+    "commit": "ffa422e53d59a4938b38abd5c3fc319555da31dd",
+    "protocolInfo": ["src/virtio/venus-protocol/vn_protocol_driver_info.h", "f2c73d8363bf7b1ab154a0627f3ef0ba8d22301936a121e753fcb6db349677cb"]
+  },
+  "spec": {
+    "repository": "https://github.com/KhronosGroup/Vulkan-Docs",
+    "tag": "v1.4.354",
+    "commit": "ea5259d68356334a2928d5d6c327ccaea2f2af08",
+    "files": {
+      "formats.adoc": ["chapters/formats.adoc", "9a0c780e3236c52b6e93fe87f142e9e325bbb94cb7927791ac85685227e0e32b"],
+      "limits.adoc": ["chapters/limits.adoc", "0749aab1b5ea35913d2026d94a35d51ade24bb8bf0a08527034a9457b60e7043"]
+    }
+  },
+  "profiles": {
+    "repository": "https://github.com/KhronosGroup/Vulkan-Profiles",
+    "tag": "vulkan-sdk-1.4.350.1",
+    "commit": "d2bf02d2fc0e743303a4c4fb5b1fcd4cf3680cf8",
+    "files": {
+      "VP_LUNARG_minimum_requirements.json": ["profiles/VP_LUNARG_minimum_requirements.json", "0feaf3db72f398717f1de96d138896b6756934ef8d178d934147de0cd6691e72"]
+    }
+  },
+  "cts": {
+    "repository": "https://github.com/KhronosGroup/VK-GL-CTS",
+    "tag": "vulkan-cts-1.4.7.1",
+    "commit": "0d18b347943e5e843529a05c95220e27fe30c538",
+    "mustpass": "external/vulkancts/mustpass/main/vk-default.txt",
+    "mustpassSha256": "172a92c1772597de24fc9cb0a53af0e63b6bf70e3eda7f9337d0761a667d4284"
+  },
+  "dxvk": {
+    "repository": "https://github.com/doitsujin/dxvk",
+    "tag": "v2.4",
+    "commit": "008afc1c5f287e82a553108790da6e10b1159200"
+  }
+}

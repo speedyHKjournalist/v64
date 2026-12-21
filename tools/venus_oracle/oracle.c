@@ -133,6 +133,29 @@ static void requests(void)
    }
    {
       ENC(enc);
+      const VkSemaphoreSubmitInfo wait = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+          .semaphore = (VkSemaphore)0xa0, .value = 0x20000000000011ull, .stageMask = VK_PIPELINE_STAGE_2_COPY_BIT };
+      const VkSemaphoreSubmitInfo signal = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+          .semaphore = (VkSemaphore)0xa0, .value = 0x20000000000013ull, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+      const VkCommandBufferSubmitInfo cmd = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+          .commandBuffer = H(0x50), .deviceMask = 1 };
+      const VkSubmitInfo2 submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
+          .commandBufferInfoCount = 1, .pCommandBufferInfos = &cmd, .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &signal };
+      vn_encode_vkQueueSubmit2(&enc, 0, H(0xb0), 1, &submit, (VkFence)0xc0);
+      dump("vkQueueSubmit2", &enc);
+   }
+   {
+      ENC(enc);
+      const VkMemoryBarrier2 barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+          .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+          .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+          .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT };
+      const VkDependencyInfo dependency = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier };
+      vn_encode_vkCmdPipelineBarrier2(&enc, 0, H(0x50), &dependency);
+      dump("vkCmdPipelineBarrier2", &enc);
+   }
+   {
+      ENC(enc);
       VkSpecializationMapEntry entries[2] = { { 0, 0, 4 }, { 1, 4, 4 } };
       const uint32_t spec_data[2] = { 7, 9 };
       VkSpecializationInfo spec = { 2, entries, 8, spec_data };
@@ -300,6 +323,12 @@ static void replies(void)
          VkBufferDeviceAddressInfo info = { .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
          VkDeviceAddress a = vn_decode_vkGetBufferDeviceAddress_reply(&dec, NULL, &info);
          printf(" address=%llx", (unsigned long long)a);
+         END(dec);
+      } else if (!strcmp(name, "vkGetSemaphoreCounterValue")) {
+         DEC(dec, bytes, n);
+         uint64_t value = 0;
+         VkResult r = vn_decode_vkGetSemaphoreCounterValue_reply(&dec, NULL, (VkSemaphore)0xa0, &value);
+         printf(" ret=%d value=%llx", r, (unsigned long long)value);
          END(dec);
       } else if (!strcmp(name, "vkGetPhysicalDeviceQueueFamilyProperties2")) {
          DEC(dec, bytes, n);

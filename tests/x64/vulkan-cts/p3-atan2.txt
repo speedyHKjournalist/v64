@@ -1,0 +1,10 @@
+dEQP-VK.glsl.builtin.precision.atan2.highp.scalar
+dEQP-VK.glsl.builtin.precision.atan2.highp.vec2
+dEQP-VK.glsl.builtin.precision.atan2.highp.vec3
+dEQP-VK.glsl.builtin.precision.atan2.highp.vec4
+dEQP-VK.glsl.builtin.precision.atan2.highp.vec5
+dEQP-VK.glsl.builtin.precision.atan2.mediump.scalar
+dEQP-VK.glsl.builtin.precision.atan2.mediump.vec2
+dEQP-VK.glsl.builtin.precision.atan2.mediump.vec3
+dEQP-VK.glsl.builtin.precision.atan2.mediump.vec4
+dEQP-VK.glsl.builtin.precision.atan2.mediump.vec5

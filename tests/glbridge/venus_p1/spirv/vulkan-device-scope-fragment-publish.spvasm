@@ -1,0 +1,56 @@
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpCapability VulkanMemoryModelDeviceScope
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %main "main" %position %color %payload %guards %seeds
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %position BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %words ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %payload DescriptorSet 0
+OpDecorate %payload Binding 0
+OpDecorate %guards DescriptorSet 0
+OpDecorate %guards Binding 1
+OpDecorate %seeds DescriptorSet 0
+OpDecorate %seeds Binding 2
+OpDecorate %seeds NonWritable
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%uvec4 = OpTypeVector %u32 4
+%fvec4 = OpTypeVector %f32 4
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%eleven = OpConstant %u32 11
+%alpha = OpConstant %u32 255
+%release = OpConstant %u32 8260
+%words = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %words
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_word = OpTypePointer StorageBuffer %u32
+%ptr_pos = OpTypePointer Input %fvec4
+%ptr_color = OpTypePointer Output %uvec4
+%payload = OpVariable %ptr_block StorageBuffer
+%guards = OpVariable %ptr_block StorageBuffer
+%seeds = OpVariable %ptr_block StorageBuffer
+%position = OpVariable %ptr_pos Input
+%color = OpVariable %ptr_color Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%coord = OpLoad %fvec4 %position
+%xf = OpCompositeExtract %f32 %coord 0
+%x = OpConvertFToU %u32 %xf
+%seed_ptr = OpAccessChain %ptr_word %seeds %zero %x
+%seed = OpLoad %u32 %seed_ptr
+%value = OpIAdd %u32 %seed %eleven
+%payload_ptr = OpAccessChain %ptr_word %payload %zero %x
+%guard_ptr = OpAccessChain %ptr_word %guards %zero %x
+OpStore %payload_ptr %value NonPrivatePointer
+OpAtomicStore %guard_ptr %one %release %one
+%result = OpCompositeConstruct %uvec4 %value %x %one %alpha
+OpStore %color %result
+OpReturn
+OpFunctionEnd

@@ -6,6 +6,7 @@
 //! variable's (a matrix's columns, an array's elements), with the
 //! variable's interpolation decorations; io.rs then splits them as it does
 //! any other output.
+//! Normalize explicit color index zero when there is no second blend source.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -19,9 +20,11 @@ const OP_FUNCTION: u32 = 54;
 const OP_VARIABLE: u32 = 59;
 const OP_DECORATE: u32 = 71;
 const OP_MEMBER_DECORATE: u32 = 72;
+const STORAGE_INPUT: u32 = 1;
 const STORAGE_OUTPUT: u32 = 3;
 const DECORATION_BUILTIN: u32 = 11;
 const DECORATION_LOCATION: u32 = 30;
+const DECORATION_INDEX: u32 = 32;
 /// what a member takes of its variable: NoPerspective, Flat, Centroid, Sample
 const INTERPOLATION: [u32; 4] = [13, 14, 16, 17];
 
@@ -32,7 +35,7 @@ fn instruction(op: u32, operands: &[u32]) -> Vec<u32> {
     out
 }
 
-/// The module with its struct outputs' members at locations of their own, or the words as they were
+/// Prepare SPIR-V output decorations for conversion to WGSL.
 pub fn lower(words: &[u32]) -> Vec<u32> {
     if words.len() < 5 {
         return words.to_vec();
@@ -48,11 +51,19 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         at += count;
     }
     let op = |w: &[u32]| w[0] & 0xFFFF;
+    let color_index = |w: &[u32]| match (op(w), &w[1..]) {
+        (OP_DECORATE, [_, DECORATION_INDEX, index]) | (OP_MEMBER_DECORATE, [_, _, DECORATION_INDEX, index]) => Some(*index),
+        _ => None,
+    };
+    let mut indices = instructions.iter().filter_map(|w| color_index(w)).peekable();
+    // Naga treats an explicit index as WGSL dual-source blending. Vulkan's
+    // ordinary color output may spell out its default index zero instead.
+    let implicit_color_index = indices.peek().is_some() && indices.all(|index| index == 0);
     let mut types: BTreeMap<u32, &[u32]> = BTreeMap::new();
     let mut constants: BTreeMap<u32, u32> = BTreeMap::new();
     let mut decorations: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
     let mut member_decorated: BTreeMap<u32, bool> = BTreeMap::new();
-    let mut outputs: Vec<(u32, u32)> = Vec::new();
+    let mut interfaces: Vec<(u32, u32)> = Vec::new();
     for w in &instructions {
         match op(w) {
             19..=39 if w.len() >= 2 => {
@@ -65,7 +76,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
             OP_MEMBER_DECORATE if w.len() >= 4 && (w[3] == DECORATION_LOCATION || w[3] == DECORATION_BUILTIN) => {
                 member_decorated.insert(w[1], true);
             },
-            OP_VARIABLE if w.len() >= 4 && w[3] == STORAGE_OUTPUT => outputs.push((w[2], w[1])),
+            OP_VARIABLE if w.len() >= 4 && matches!(w[3], STORAGE_INPUT | STORAGE_OUTPUT) => interfaces.push((w[2], w[1])),
             _ => {},
         }
     }
@@ -79,7 +90,23 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         }
     }
     let mut added: Vec<Vec<u32>> = Vec::new();
-    for (var, pointer) in outputs {
+    // Naga requires a binding for the input variable even if every
+    // interface block member supplies its own explicit location. Give
+    // the wrapper an initial location, then flatten using member bindings.
+    for w in &instructions {
+        if op(w) != OP_VARIABLE || w.len() < 4 || w[3] != STORAGE_INPUT { continue; }
+        if decorations.get(&w[2]).is_some_and(|ds| ds.iter().any(|(d, _)| matches!(*d, DECORATION_LOCATION | DECORATION_BUILTIN))) { continue; }
+        let Some(p) = types.get(&w[1]).filter(|p| op(p) == OP_TYPE_POINTER && p.len() >= 4) else { continue };
+        if !member_decorated.contains_key(&p[3]) { continue; }
+        if let Some(d) = instructions.iter().find(|d| op(d) == OP_MEMBER_DECORATE && d.len() == 5 &&
+            d[1] == p[3] && d[2] == 0 && d[3] == DECORATION_LOCATION) {
+            added.push(instruction(OP_DECORATE, &[w[2], DECORATION_LOCATION, d[4]]));
+        }
+    }
+    // A block-level Location also supplies the base for input members.
+    // Without member locations Naga drops member-specific interpolation
+    // before io::flatten can split matrices and arrays into locations.
+    for (var, pointer) in interfaces {
         let Some(p) = types.get(&pointer).filter(|p| op(p) == OP_TYPE_POINTER && p.len() >= 4) else { continue };
         let ty = p[3];
         let Some(s) = types.get(&ty).filter(|s| op(s) == OP_TYPE_STRUCT) else { continue };
@@ -98,7 +125,7 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         }
         member_decorated.insert(ty, true);
     }
-    if added.is_empty() {
+    if added.is_empty() && !implicit_color_index {
         return words.to_vec();
     }
     // (the new decorations with the others: before the first type)
@@ -110,7 +137,9 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
                 out.extend_from_slice(d);
             }
         }
-        out.extend_from_slice(w);
+        if !implicit_color_index || color_index(w).is_none() {
+            out.extend_from_slice(w);
+        }
     }
     out
 }

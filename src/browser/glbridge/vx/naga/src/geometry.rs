@@ -1,12 +1,12 @@
-//! Geometry shaders (GLES 3.2, docs/plan/gles3-plan.md L6) as compute shaders:
+//! Geometry shaders (GLES 3.2 and the isolated VX profile) as compute shaders:
 //! WebGPU has no geometry stage. A draw with one runs its vertex shader as a
 //! compute shader first (xfb.rs, every output captured: a record a vertex),
 //! then its geometry shader once an input primitive and invocation, here:
 //! the SPIR-V made a compute shader's (`prepare`: the inputs and outputs
 //! private variables of names this module knows, EmitVertex and
 //! EndPrimitive calls of functions it writes), the emitted vertices a list
-//! of primitives (a strip's made a list's, GL's provoking vertex, the last,
-//! first as WebGPU's flat inputs take it) in a buffer the draw reads as its
+//! of primitives, each beginning with the API's provoking vertex to produce
+//! WebGPU's flat inputs, in a buffer the draw reads as its
 //! vertex buffer through a vertex shader that passes them on (the caller's,
 //! of `outputs`).
 //!
@@ -71,10 +71,13 @@ const BUILTIN_POINT_SIZE: u32 = 1;
 const BUILTIN_PRIMITIVE_ID: u32 = 7;
 const BUILTIN_INVOCATION_ID: u32 = 8;
 const BUILTIN_LAYER: u32 = 9;
+const BUILTIN_VIEWPORT_INDEX: u32 = 10;
 
-/// The record's words: position, point size, layer, primitive id, then location l at LOCATIONS + 4l
+/// The record's words: position, point size, layer, primitive id, viewport index,
+/// then location l at LOCATIONS + 4l.
 const LAYER_WORD: u32 = 5;
 const PRIMITIVE_WORD: u32 = 6;
+const VIEWPORT_WORD: u32 = 7;
 const LOCATIONS: u32 = 8;
 
 /// The names the converted variables and functions get (not ending in a
@@ -239,11 +242,31 @@ pub fn prepare(words: &[u32]) -> Result<(Vec<u32>, Geometry), String> {
     };
     let emit = fresh();
     let end = fresh();
+    for (id, name) in [(entry, MAIN), (emit, EMIT), (end, END)] {
+        names.insert(id, String::from(name));
+    }
+    // A valid Vulkan module can omit all debug names. Supply the names the
+    // generated WGSL uses at the end of SPIR-V's debug section.
+    let names_at = instructions.iter().position(|w| matches!(op(w), 19..=39 | 71..=75 | 332))
+        .ok_or("geometry shader is missing its types")?;
     let mut out = words[..5].to_vec();
-    let mut named_stubs = false;
-    for w in &instructions {
+    for (index, w) in instructions.iter().enumerate() {
+        if index == names_at {
+            for (id, name) in &names {
+                let mut operands = vec![*id];
+                operands.extend(string_words(name));
+                out.extend(instruction(OP_NAME, &operands));
+            }
+            for ty in &io_structs {
+                for member in 0..structs[ty] {
+                    let mut operands = vec![*ty, member as u32];
+                    operands.extend(string_words(&member_name(member)));
+                    out.extend(instruction(OP_MEMBER_NAME, &operands));
+                }
+            }
+        }
         match op(w) {
-            OP_CAPABILITY if w.len() >= 2 && matches!(w[1], 2 | 24 | 54) => continue,
+            OP_CAPABILITY if w.len() >= 2 && matches!(w[1], 2 | 24 | 54 | 57) => continue,
             OP_ENTRY_POINT if w.len() >= 3 && w[2] == entry => {
                 let n = string_length(&w[3..]);
                 let mut operands = vec![MODEL_GL_COMPUTE, entry];
@@ -271,32 +294,8 @@ pub fn prepare(words: &[u32]) -> Result<(Vec<u32>, Geometry), String> {
                 }
                 continue;
             },
-            OP_NAME if w.len() >= 2 => {
-                if let Some(name) = names.get(&w[1]) {
-                    let mut operands = vec![w[1]];
-                    operands.extend(string_words(name));
-                    out.extend(instruction(OP_NAME, &operands));
-                    continue;
-                }
-                if w[1] == entry {
-                    let mut operands = vec![entry];
-                    operands.extend(string_words(MAIN));
-                    out.extend(instruction(OP_NAME, &operands));
-                    for (id, name) in [(emit, EMIT), (end, END)] {
-                        let mut operands = vec![id];
-                        operands.extend(string_words(name));
-                        out.extend(instruction(OP_NAME, &operands));
-                    }
-                    named_stubs = true;
-                    continue;
-                }
-            },
-            OP_MEMBER_NAME if w.len() >= 3 && io_structs.contains(&w[1]) => {
-                let mut operands = vec![w[1], w[2]];
-                operands.extend(string_words(&member_name(w[2] as usize)));
-                out.extend(instruction(OP_MEMBER_NAME, &operands));
-                continue;
-            },
+            OP_NAME if w.len() >= 2 && names.contains_key(&w[1]) => continue,
+            OP_MEMBER_NAME if w.len() >= 3 && io_structs.contains(&w[1]) => continue,
             OP_DECORATE if w.len() >= 3 && (converted.contains(&w[1]) && w[2] != DECORATION_RELAXED_PRECISION
                 || io_structs.contains(&w[1]) && w[2] == DECORATION_BLOCK) => continue,
             OP_MEMBER_DECORATE if w.len() >= 4 && io_structs.contains(&w[1]) && w[3] != DECORATION_RELAXED_PRECISION => continue,
@@ -322,9 +321,6 @@ pub fn prepare(words: &[u32]) -> Result<(Vec<u32>, Geometry), String> {
     }
     if g.input_vertices == 0 || g.max_vertices == 0 {
         return Err(String::from("a geometry shader without its input or output layout"));
-    }
-    if !named_stubs {
-        return Err(String::from("the geometry shader's entry point has no name"));
     }
     // the functions EmitVertex and EndPrimitive call: empty, their WGSL written after naga's (finish)
     for callee in [emit, end] {
@@ -432,7 +428,7 @@ pub struct Finished {
 
 /// The module (naga's, of `prepare`'s SPIR-V) without its entry point; the
 /// WGSL of the compute shader vx_geometry that runs the shader's function
-pub fn finish(module: &mut naga::Module, g: &Geometry, group: u32) -> Result<Finished, String> {
+pub fn finish(module: &mut naga::Module, g: &Geometry, group: u32, first_vertex: bool) -> Result<Finished, String> {
     module.entry_points.clear();
     let global = |name: &str| module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some(name)).map(|(h, v)| (h, v.ty));
     let n = g.input_vertices;
@@ -478,6 +474,7 @@ pub fn finish(module: &mut naga::Module, g: &Geometry, group: u32) -> Result<Fin
             BUILTIN_POINT_SIZE => word(4, store(ScalarKind::Float, &access), &mut emit),
             BUILTIN_LAYER => word(LAYER_WORD, store(ScalarKind::Sint, &access), &mut emit),
             BUILTIN_PRIMITIVE_ID => word(PRIMITIVE_WORD, store(ScalarKind::Sint, &access), &mut emit),
+            BUILTIN_VIEWPORT_INDEX => word(VIEWPORT_WORD, format!("u32({})", access), &mut emit),
             _ => {},
         }
     }
@@ -488,10 +485,13 @@ pub fn finish(module: &mut naga::Module, g: &Geometry, group: u32) -> Result<Fin
         }
     }
     emit.push_str("    vx_gs_n = vx_gs_n + 1u;\n    vx_gs_strip = vx_gs_strip + 1u;\n    let k = vx_gs_n - 1u;\n");
-    emit.push_str(match g.output {
-        0 => "    vx_gs_copy(k);\n",
-        1 => "    if (vx_gs_strip >= 2u) { vx_gs_copy(k); vx_gs_copy(k - 1u); }\n",
-        _ => "    if (vx_gs_strip >= 3u) {\n        vx_gs_copy(k);\n        if (((vx_gs_strip - 3u) & 1u) == 0u) { vx_gs_copy(k - 2u); vx_gs_copy(k - 1u); }\n        \
+    emit.push_str(match (g.output, first_vertex) {
+        (0, _) => "    vx_gs_copy(k);\n",
+        (1, true) => "    if (vx_gs_strip >= 2u) { vx_gs_copy(k - 1u); vx_gs_copy(k); }\n",
+        (1, false) => "    if (vx_gs_strip >= 2u) { vx_gs_copy(k); vx_gs_copy(k - 1u); }\n",
+        (_, true) => "    if (vx_gs_strip >= 3u) {\n        vx_gs_copy(k - 2u);\n        if (((vx_gs_strip - 3u) & 1u) == 0u) { vx_gs_copy(k - 1u); vx_gs_copy(k); }\n        \
+            else { vx_gs_copy(k); vx_gs_copy(k - 1u); }\n    }\n",
+        (_, false) => "    if (vx_gs_strip >= 3u) {\n        vx_gs_copy(k);\n        if (((vx_gs_strip - 3u) & 1u) == 0u) { vx_gs_copy(k - 2u); vx_gs_copy(k - 1u); }\n        \
             else { vx_gs_copy(k - 1u); vx_gs_copy(k - 2u); }\n    }\n",
     });
     emit.push_str("}\n");
@@ -567,8 +567,9 @@ pub fn finish(module: &mut naga::Module, g: &Geometry, group: u32) -> Result<Fin
         let flags = g.interpolation.range(..=leaf.location).next_back().map_or(0, |(_, f)| *f);
         json.push_str(&format!("[{},\"{}\",{},{}]", leaf.location, kind, leaf.components, flags));
     }
-    json.push_str(&format!("],\"layer\":{},\"primitive_id\":{}}}",
-        g.builtins.contains(&(BUILTIN_LAYER, true)), g.builtins.contains(&(BUILTIN_PRIMITIVE_ID, true))));
+    json.push_str(&format!("],\"layer\":{},\"primitive_id\":{},\"viewport_index\":{}}}",
+        g.builtins.contains(&(BUILTIN_LAYER, true)), g.builtins.contains(&(BUILTIN_PRIMITIVE_ID, true)),
+        g.builtins.contains(&(BUILTIN_VIEWPORT_INDEX, true))));
     Ok(Finished { emit, end, appended: wgsl, json })
 }
 

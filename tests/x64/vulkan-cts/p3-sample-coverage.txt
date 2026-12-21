@@ -1,0 +1,4 @@
+dEQP-VK.pipeline.monolithic.multisample.min_sample_shading.min_0_25.samples_4.primitive_point
+dEQP-VK.pipeline.monolithic.multisample.min_sample_shading.min_0_75.samples_4.primitive_point
+dEQP-VK.pipeline.monolithic.multisample.raster_samples.samples_4.primitive_point
+dEQP-VK.pipeline.monolithic.multisample_interpolation.sample_interpolate_at_distinct_values.137_191_1.samples_4

@@ -1,0 +1,2 @@
+dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_false
+dEQP-VK.spirv_assembly.instruction.compute.conditional_branch.same_labels_true

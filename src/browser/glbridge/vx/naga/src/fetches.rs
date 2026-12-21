@@ -51,7 +51,13 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
     }
     let op = |w: &[u32]| w[0] & 0xFFFF;
     let fetch_with_offset = |w: &[u32]| op(w) == OP_IMAGE_FETCH && w.len() >= 6 && w[5] & (OPERANDS_CONST_OFFSET | OPERANDS_OFFSET) != 0;
-    if !instructions.iter().any(|w| fetch_with_offset(w)) {
+    // Vulkan uses mip zero when OpImageFetch omits Lod. WGSL needs
+    // an explicit level for non-multisampled, non-buffer sampled images.
+    let missing_level = |w: &[u32]| op(w) == OP_IMAGE_FETCH && w.len() >= 5 &&
+        w.get(5).copied().unwrap_or(0) & (2 | 64) == 0;
+    let comparison = instructions.iter().any(|w| matches!(op(w), 89 | 90 | 93 | 94 | 97 | 307 | 308 | 311 | 312 | 315));
+    let color_image = |w: &[u32]| !comparison && op(w) == 25 && w.len() >= 9 && w[4] == 1 && w[8] != 0;
+    if !instructions.iter().any(|w| fetch_with_offset(w) || missing_level(w) || color_image(w)) {
         return words.to_vec();
     }
     // the types of values (results and constants), and vector types
@@ -69,9 +75,43 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
             type_of.insert(w[2], w[1]);
         }
     }
+    let sampled = |id: &u32| instructions.iter().any(|w| op(w) == 25 && w.len() >= 9 && w[1] == *id &&
+        w[3] <= 3 && w[6] == 0 && w[7] == 1);
+    let needs_lod = |w: &[u32]| missing_level(w) && type_of.get(&w[3]).is_some_and(sampled);
     let mut bound = words[3];
+    let mut extra = Vec::new();
+    let mut zero = 0;
+    if instructions.iter().any(|w| needs_lod(w)) {
+        let int = instructions.iter().find(|w| op(w) == 21 && w.len() == 4 && w[2] == 32).map(|w| w[1])
+            .unwrap_or_else(|| {
+                bound += 1;
+                extra.extend(instruction(21, &[bound - 1, 32, 1]));
+                bound - 1
+            });
+        zero = bound;
+        bound += 1;
+        extra.extend(instruction(43, &[int, zero, 0]));
+    }
     let mut out = words[..5].to_vec();
     for (i, w) in instructions.iter().enumerate() {
+        if i == first_function { out.extend_from_slice(&extra); }
+        if color_image(w) {
+            // A concrete color format without comparison operations must
+            // bind as a color texture regardless of the SPIR-V Depth hint.
+            let mut image = w.to_vec();
+            image[4] = 0;
+            out.extend(image);
+            continue;
+        }
+        let mut explicit;
+        let w = if needs_lod(w) {
+            explicit = w.to_vec();
+            if explicit.len() == 5 { explicit.push(0); }
+            explicit[5] |= 2;
+            explicit.insert(6, zero);
+            explicit[0] = (explicit.len() as u32) << 16 | OP_IMAGE_FETCH;
+            &explicit[..]
+        } else { *w };
         if i < first_function || !fetch_with_offset(w) {
             out.extend_from_slice(w);
             continue;

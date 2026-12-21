@@ -1,0 +1,49 @@
+OpCapability Shader
+OpCapability VariablePointersStorageBuffer
+OpCapability VariablePointers
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %index %left %right
+OpExecutionMode %main LocalSize 2 1 1
+OpDecorate %index BuiltIn LocalInvocationIndex
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpMemberDecorate %block 1 Offset 4
+OpMemberDecorate %block 2 Offset 8
+OpDecorate %left DescriptorSet 0
+OpDecorate %left Binding 0
+OpDecorate %right DescriptorSet 0
+OpDecorate %right Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%delta = OpConstant %u32 31
+%block = OpTypeStruct %u32 %u32 %u32
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_u32 = OpTypePointer StorageBuffer %u32
+%ptr_input = OpTypePointer Input %u32
+%mutate = OpTypeFunction %void %ptr_u32
+%index = OpVariable %ptr_input Input
+%left = OpVariable %ptr_block StorageBuffer
+%right = OpVariable %ptr_block StorageBuffer
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%lane = OpLoad %u32 %index
+%pick_left = OpIEqual %bool %lane %zero
+%a = OpAccessChain %ptr_u32 %left %one
+%b = OpAccessChain %ptr_u32 %right %two
+%chosen = OpSelect %ptr_u32 %pick_left %a %b
+%call = OpFunctionCall %void %increment %chosen
+OpReturn
+OpFunctionEnd
+%increment = OpFunction %void None %mutate
+%ptr = OpFunctionParameter %ptr_u32
+%increment_entry = OpLabel
+%old = OpLoad %u32 %ptr
+%new = OpIAdd %u32 %old %delta
+OpStore %ptr %new
+OpReturn
+OpFunctionEnd

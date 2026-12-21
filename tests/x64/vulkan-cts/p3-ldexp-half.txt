@@ -1,0 +1,3 @@
+dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f16vec2_i16vec2
+dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_f16vec4_i16vec4
+dEQP-VK.spirv_assembly.instruction.compute.ldexp.ldexp_float16_int16

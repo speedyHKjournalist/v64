@@ -1,0 +1,3 @@
+dEQP-VK.glsl.demote.basic_deriv
+dEQP-VK.glsl.demote.basic_dynamic
+dEQP-VK.glsl.demote.function_deriv

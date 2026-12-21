@@ -1,0 +1,15 @@
+dEQP-VK.spirv_assembly.instruction.compute.spirv_version.1_4_compute
+dEQP-VK.spirv_assembly.instruction.compute.spirv_version.1_5_compute
+dEQP-VK.spirv_assembly.instruction.graphics.spirv_version.1_4_vertex
+dEQP-VK.spirv_assembly.instruction.graphics.spirv_version.1_4_fragment
+dEQP-VK.spirv_assembly.instruction.graphics.spirv_version.1_5_vertex
+dEQP-VK.spirv_assembly.instruction.graphics.spirv_version.1_5_fragment
+dEQP-VK.spirv_assembly.instruction.spirv1p4.opcopylogical.different_matrix_strides
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_nonconst_uint
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_nonconst_vec3
+dEQP-VK.subgroups.ballot_broadcast.compute.subgroupbroadcast_nonconst_bool
+dEQP-VK.subgroups.builtin_mask_var.compute.subgroupeqmask
+dEQP-VK.subgroups.builtin_mask_var.compute.subgroupgemask
+dEQP-VK.subgroups.builtin_mask_var.compute.subgroupgtmask
+dEQP-VK.subgroups.builtin_mask_var.compute.subgrouplemask
+dEQP-VK.subgroups.builtin_mask_var.compute.subgroupltmask

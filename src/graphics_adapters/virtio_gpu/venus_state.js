@@ -21,6 +21,7 @@ export function encode_objects(objects, outside)
     const value = (v, top) => {
         if(v === undefined || typeof v === "function") return null;
         if(typeof v === "number" && !Number.isFinite(v)) return { "$n": String(v) };
+        if(typeof v === "bigint") return { "$b": String(v) };
         if(v === null || typeof v !== "object") return v;
         const o = /** @type {!Object} */ (v);
         if(!top && ids.has(o)) return { "$r": ids.get(o) };
@@ -55,6 +56,7 @@ export function decode_objects(json, resolve)
         if("$r" in o) return objects.get(o["$r"]) || null;
         if("$o" in o) return resolve(o["$o"]);
         if("$n" in o) return Number(o["$n"]);
+        if("$b" in o) return BigInt(o["$b"]);
         if("$t" in o) return new TYPED[o["$t"]](o["d"]);
         if("$m" in o) return new Map(o["$m"].map(([k, x]) => [value(k), value(x)]));
         if("$s" in o) return new Set(o["$s"].map(value));

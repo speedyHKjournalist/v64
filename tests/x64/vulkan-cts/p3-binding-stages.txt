@@ -1,0 +1,3 @@
+dEQP-VK.binding_model.stages.combined_image_sampler
+dEQP-VK.binding_model.stages.storage_buffer
+dEQP-VK.binding_model.stages.uniform_buffer

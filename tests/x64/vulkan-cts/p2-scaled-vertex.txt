@@ -1,0 +1,6 @@
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec4.as_r8g8b8a8_uscaled_rate_vertex
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec4.as_r8g8b8a8_uscaled_rate_instance
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec2.as_r16g16_sscaled_rate_vertex_missing_components
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec2.as_r16g16_sscaled_rate_instance
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec4.as_r16g16b16a16_sscaled_rate_vertex
+dEQP-VK.pipeline.monolithic.vertex_input.single_attribute.vec4.as_r16g16b16a16_sscaled_rate_instance

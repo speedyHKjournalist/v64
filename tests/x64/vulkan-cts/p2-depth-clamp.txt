@@ -1,0 +1,6 @@
+dEQP-VK.clipping.clip_volume.depth_clamp.line_list
+dEQP-VK.clipping.clip_volume.depth_clamp.line_strip
+dEQP-VK.clipping.clip_volume.depth_clamp.point_list
+dEQP-VK.clipping.clip_volume.depth_clamp.triangle_fan
+dEQP-VK.clipping.clip_volume.depth_clamp.triangle_list
+dEQP-VK.clipping.clip_volume.depth_clamp.triangle_strip

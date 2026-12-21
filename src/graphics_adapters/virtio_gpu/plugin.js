@@ -12,7 +12,7 @@ register_graphics_adapter({
     "pci_device": 0x1050,
     // the device memory a pinned level's host visible memory needs (0: the
     // machine's own amount; the ARM core reserves it after RAM)
-    "device_memory_size": options => host_visible_size((options["test"] || {})["level"] || ""),
+    "device_memory_size": options => host_visible_size(options["test"]?.["level"] || "", options["test"]?.["venus_core14"]),
     "create": (handle, options) =>
     {
         const test = options["test"] || {};
@@ -20,6 +20,7 @@ register_graphics_adapter({
             vram_size: options["vram_size"],
             // without it, the highest level there is
             level: test["level"],
+            venus_core14: !!test["venus_core14"],
             // how many displays the guest gets (tests; 1 otherwise)
             scanouts: test["scanouts"],
             // the channel to GX (the page's; tests bring their own): 3D

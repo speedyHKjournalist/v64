@@ -22,11 +22,11 @@
 //! elements is done over the same way, its length (OpArrayLength) the
 //! same: its elements stay as far apart.
 //!
-//! Arrays of scalars and 2-component vectors 16 bytes apart (std140's
-//! `float a[4]`, `vec2 b[2]`; WGSL's are 4 and 8 apart, and naga writes
-//! them so) are done over the same way, as column major "matrices" whose
-//! columns are the elements: arrays of 4-component vectors, an element the
-//! first components of its vector.
+//! Arrays with padded scalar or vec2 elements use a larger storage vector
+//! with the same stride. The logical values use the first components.
+//! A struct with a nonzero first-member offset has a storage-only member
+//! representing its leading padding. Accesses continue to use its logical
+//! member indices, translated to the corresponding storage member.
 //!
 //! The blocks get copies of their structs (and arrays) with the vectors
 //! (`storage_of`), the originals stay for values, without their layout. A
@@ -36,7 +36,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use crate::blockarrays::names;
+use crate::blockarrays::{literal, names};
 
 const OP_TYPE_INT: u32 = 21;
 const OP_TYPE_FLOAT: u32 = 22;
@@ -94,6 +94,7 @@ struct Bad {
     /// the stored vectors: how many, their type (4 components), the array of them
     vectors: u32,
     vector: u32,
+    stored_vector: u32,
     stored: u32,
     /// the arrays around the matrix, outermost first, and their storage copies
     wrappers: Vec<u32>,
@@ -212,6 +213,44 @@ impl Lowering {
         self.decorations.get(&id)?.iter().find(|w| w[2] == DECORATION_ARRAY_STRIDE).and_then(|w| w.get(3).copied())
     }
 
+    fn leading_padding(&self, id: u32) -> u32 {
+        u32::from(self.member_decoration(id, 0, DECORATION_OFFSET).is_some_and(|offset| offset >= 4))
+    }
+
+    fn padded_nested_array(&self, ty: u32) -> bool {
+        let Some(outer) = self.types.get(&ty).filter(|w| matches!(Self::op(w), OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY)) else { return false; };
+        let element = outer[2];
+        let Some(inner) = self.types.get(&element).filter(|w| Self::op(w) == OP_TYPE_ARRAY) else { return false; };
+        self.array_stride(ty).zip(self.array_stride(element)).zip(self.constant_value(inner[3]))
+            .is_some_and(|((outer, inner), length)| outer > inner.saturating_mul(length))
+    }
+
+    fn storage_element(&mut self, array: u32, element: u32) -> u32 {
+        if !self.padded_nested_array(array) {
+            return element;
+        }
+        self.padded_element(element)
+    }
+
+    fn padded_element(&mut self, element: u32) -> u32 {
+        // WGSL has no array stride attribute. Its writer can give the field
+        // of this storage-only wrapper the size of the array stride.
+        let wrapper = self.fresh();
+        let ty = instruction(OP_TYPE_STRUCT, &[wrapper, element]);
+        self.new_globals.push(ty.clone());
+        self.types.insert(wrapper, ty);
+        self.new_annotations.push(instruction(OP_MEMBER_DECORATE, &[wrapper, 0, DECORATION_OFFSET, 0]));
+        wrapper
+    }
+
+    fn element_address(&mut self, ty: u32, result: u32, pointer: u32, array: u32, index: u32, body: &mut Vec<Vec<u32>>) {
+        let mut operands = Vec::from([ty, result, pointer, index]);
+        if self.padded_nested_array(array) {
+            operands.push(self.constant(0));
+        }
+        body.push(instruction(OP_ACCESS_CHAIN, &operands));
+    }
+
     /// An integer constant's value
     fn constant_value(&self, id: u32) -> Option<u32> {
         let (ty, value) = *self.constants.get(&id)?;
@@ -226,7 +265,15 @@ impl Lowering {
         }) {
             return id;
         }
-        let uint = match self.uint {
+        let uint = self.uint_type();
+        let id = self.fresh();
+        self.new_globals.push(instruction(OP_CONSTANT, &[uint, id, value]));
+        self.constants.insert(id, (uint, value));
+        id
+    }
+
+    fn uint_type(&mut self) -> u32 {
+        match self.uint {
             Some(id) => id,
             None => {
                 let id = self.fresh();
@@ -235,11 +282,7 @@ impl Lowering {
                 self.uint = Some(id);
                 id
             },
-        };
-        let id = self.fresh();
-        self.new_globals.push(instruction(OP_CONSTANT, &[uint, id, value]));
-        self.constants.insert(id, (uint, value));
-        id
+        }
     }
 
     fn pointer(&mut self, class: u32, pointee: u32) -> u32 {
@@ -310,27 +353,33 @@ impl Lowering {
         if !row_major && stride == natural {
             return None;
         }
-        // (the stored vectors: 4 components a stride of 16, each needing at most 4; a row major one's rows of 2 8 apart)
         let width = if row_major { columns } else { rows };
-        let components = if stride == 16 && width <= 4 { 4 } else if stride == 8 && width == 2 && row_major { 2 } else { return None };
+        let components = if width == 2 && stride % 16 != 0 { 2 } else { 4 };
+        let bytes = components * 4;
+        if stride == 0 || stride % bytes != 0 {
+            return None;
+        }
         if wrappers.iter().any(|&w| self.array_stride(w).is_none()) {
             return None;
         }
         let vectors = if row_major { rows } else { columns };
         let vector = self.vector(float, components);
+        let stored_vector = if stride > bytes { self.padded_element(vector) } else { vector };
         let length = self.constant(vectors);
-        let stored = self.array(vector, Some(length), stride);
+        let stored = self.array(stored_vector, Some(length), stride);
         // the arrays around it, innermost first
         let mut wrapper_storage = Vec::new();
         let mut inner = stored;
         for &w in wrappers.iter().rev() {
             let (length, stride) = (self.types[&w].get(3).copied(), self.array_stride(w).unwrap_or(0));
-            inner = self.array(inner, length, stride);
+            let element = self.storage_element(w, inner);
+            inner = self.array(element, length, stride);
             wrapper_storage.push(inner);
         }
         wrapper_storage.reverse();
         let b = self.bads.len();
-        self.bads.push(Bad { matrix: ty, column, float, columns, rows, row_major, vectors, vector, stored, wrappers, wrapper_storage, padded: false });
+        self.bads.push(Bad { matrix: ty, column, float, columns, rows, row_major, vectors, vector, stored_vector, stored, wrappers, wrapper_storage,
+            padded: false });
         self.bad_of.insert((s, m), b);
         Some(b)
     }
@@ -344,16 +393,23 @@ impl Lowering {
             wrappers.push(ty);
             ty = self.types[&ty][2];
         }
-        if !matches!(self.type_op(ty), OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY) || self.array_stride(ty) != Some(16) {
+        if !matches!(self.type_op(ty), OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY) {
             return None;
         }
+        let stride = self.array_stride(ty)?;
         let element = self.types[&ty][2];
         let (scalar, rows) = match self.type_op(element) {
             OP_TYPE_INT | OP_TYPE_FLOAT => (element, 1),
-            OP_TYPE_VECTOR if self.types[&element][3] == 2 => (self.types[&element][2], 2),
+            OP_TYPE_VECTOR => (self.types[&element][2], self.types[&element][3]),
             _ => return None,
         };
-        if !matches!(self.type_op(scalar), OP_TYPE_INT | OP_TYPE_FLOAT) || self.types[&scalar][2] != 32 || wrappers.iter().any(|&w| self.array_stride(w).is_none()) {
+        let bytes = match (self.type_op(scalar), self.types.get(&scalar)?.get(2)?) {
+            (OP_TYPE_FLOAT, 16) => 2,
+            (OP_TYPE_INT | OP_TYPE_FLOAT, 32) => 4,
+            _ => return None,
+        };
+        if !matches!(stride, 8 | 16) || stride <= (if rows == 3 { 4 } else { rows }) * bytes ||
+            wrappers.iter().any(|&w| self.array_stride(w).is_none()) {
             return None;
         }
         // (a runtime array's elements: none to load or store whole)
@@ -362,18 +418,23 @@ impl Lowering {
             Some(l) => self.constant_value(l)?,
             None => 0,
         };
-        let vector = self.vector(scalar, 4);
-        let stored = self.array(vector, length, 16);
+        // A vec4 of half scalars spans eight bytes. Wrap it for a
+        // larger explicit array stride without touching the padding.
+        let vector = self.vector(scalar, (stride / bytes).min(4));
+        let stored_vector = if stride > bytes * 4 { self.padded_element(vector) } else { vector };
+        let stored = self.array(stored_vector, length, stride);
         let mut wrapper_storage = Vec::new();
         let mut inner = stored;
         for &w in wrappers.iter().rev() {
             let (length, stride) = (self.types[&w].get(3).copied(), self.array_stride(w).unwrap_or(0));
-            inner = self.array(inner, length, stride);
+            let element = self.storage_element(w, inner);
+            inner = self.array(element, length, stride);
             wrapper_storage.push(inner);
         }
         wrapper_storage.reverse();
         let b = self.bads.len();
-        self.bads.push(Bad { matrix: ty, column: element, float: scalar, columns, rows, row_major: false, vectors: columns, vector, stored, wrappers,
+        self.bads.push(Bad { matrix: ty, column: element, float: scalar, columns, rows, row_major: false, vectors: columns, vector,
+            stored_vector, stored, wrappers,
             wrapper_storage, padded: true });
         self.bad_of.insert((s, m), b);
         Some(b)
@@ -388,7 +449,7 @@ impl Lowering {
         let n = match self.type_op(ty) {
             OP_TYPE_STRUCT => {
                 let members = self.types[&ty][2..].to_vec();
-                let mut any = false;
+                let mut any = self.leading_padding(ty) != 0;
                 for (m, &mt) in members.iter().enumerate() {
                     if self.find_bad(ty, m as u32, mt).is_some() || self.needs_copy(mt) {
                         any = true;
@@ -398,7 +459,7 @@ impl Lowering {
             },
             OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY => {
                 let element = self.types[&ty][2];
-                self.needs_copy(element)
+                self.padded_nested_array(ty) || self.needs_copy(element)
             },
             _ => false,
         };
@@ -417,6 +478,11 @@ impl Lowering {
         match Lowering::op(&w) {
             OP_TYPE_STRUCT => {
                 let mut members = Vec::new();
+                let leading = self.leading_padding(ty);
+                if leading != 0 {
+                    members.push(self.uint_type());
+                    self.new_annotations.push(instruction(OP_MEMBER_DECORATE, &[id, 0, DECORATION_OFFSET, 0]));
+                }
                 for (m, &mt) in w[2..].iter().enumerate() {
                     let m = m as u32;
                     members.push(if let Some(b) = self.find_bad(ty, m, mt) {
@@ -436,6 +502,7 @@ impl Lowering {
                         }
                         let mut d = d.clone();
                         d[1] = id;
+                        d[2] += leading;
                         self.new_annotations.push(d);
                     }
                 }
@@ -451,7 +518,8 @@ impl Lowering {
                 }
             },
             op => {
-                let element = self.storage_of(w[2]);
+                let element = if self.needs_copy(w[2]) { self.storage_of(w[2]) } else { w[2] };
+                let element = self.storage_element(ty, element);
                 let a = if op == OP_TYPE_ARRAY { instruction(OP_TYPE_ARRAY, &[id, element, w[3]]) } else { instruction(OP_TYPE_RUNTIME_ARRAY, &[id, element]) };
                 self.new_globals.push(a.clone());
                 self.types.insert(id, a);
@@ -475,6 +543,37 @@ impl Lowering {
         bad.wrappers.get(depth).copied().unwrap_or(bad.matrix)
     }
 
+    // Naga upgrades atomic workgroup members in place. A whole-structure
+    // load would then copy atomic handles instead of their integer values.
+    // Read each leaf at the original load and rebuild the value type.
+    fn workgroup_load(&mut self, pointer: u32, ty: u32, result: u32, body: &mut Vec<Vec<u32>>, depth: u32) -> Option<()> {
+        if depth > 32 || body.len() > 65536 { return None; }
+        let t = self.types.get(&ty)?;
+        let children = match Self::op(t) {
+            OP_TYPE_STRUCT => t[2..].to_vec(),
+            OP_TYPE_ARRAY => {
+                let n = self.constant_value(t[3])?;
+                if n > 4096 { return None; }
+                vec![t[2]; n as usize]
+            }
+            _ => {
+                body.push(instruction(OP_LOAD, &[ty, result, pointer]));
+                return Some(());
+            }
+        };
+        let mut parts = vec![ty, result];
+        for (index, child) in children.into_iter().enumerate() {
+            let address = self.fresh();
+            let value = self.fresh();
+            let ptr = self.pointer(4, child);
+            body.push(instruction(OP_ACCESS_CHAIN, &[ptr, address, pointer, self.constant(index as u32)]));
+            self.workgroup_load(address, child, value, body, depth + 1)?;
+            parts.push(value);
+        }
+        body.push(instruction(OP_COMPOSITE_CONSTRUCT, &parts));
+        Some(())
+    }
+
     fn run(mut self) -> Option<(Vec<u32>, u32)> {
         // the variables of laid out memory, and the pointer types to redirect
         let mut ptrs: BTreeMap<u32, Ptr> = BTreeMap::new();
@@ -488,7 +587,16 @@ impl Lowering {
                 redirect.insert(id, p);
             }
         }
-        if self.bads.is_empty() {
+        let mut shared = BTreeSet::new();
+        if self.instructions.iter().any(|w| (227..=242).contains(&Self::op(w))) {
+            for w in &self.instructions {
+                if w.len() >= 4 && matches!(Self::op(w), OP_VARIABLE | OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) &&
+                    matches!(self.types.get(&w[1]).map(Vec::as_slice), Some([_, _, 4, _])) {
+                    shared.insert(w[2]);
+                }
+            }
+        }
+        if redirect.is_empty() && shared.is_empty() {
             return None;
         }
         let pointer_info = |types: &BTreeMap<u32, Vec<u32>>, ty: u32| types.get(&ty).filter(|w| Lowering::op(w) == OP_TYPE_POINTER).map(|w| (w[2], w[3]));
@@ -511,6 +619,10 @@ impl Lowering {
                 OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN if w.len() >= 4 && ptrs.contains_key(&w[3]) => {
                     self.chain(w, &mut ptrs, &mut body)?;
                 },
+                OP_LOAD if w.len() == 4 && shared.contains(&w[3]) &&
+                    matches!(self.type_op(w[1]), OP_TYPE_STRUCT | OP_TYPE_ARRAY) => {
+                    self.workgroup_load(w[3], w[1], w[2], &mut body, 0)?;
+                }
                 OP_LOAD if w.len() >= 4 && ptrs.contains_key(&w[3]) => {
                     if w.len() > 4 && w[4] != 0 && w[4] != 2 {
                         // (memory operands other than Aligned: not done)
@@ -520,7 +632,12 @@ impl Lowering {
                     self.load(w[1], w[2], w[3], &info, &mut body)?;
                 },
                 // (an unsized array's length: its copy's, the elements as far apart)
-                OP_ARRAY_LENGTH if w.len() == 5 && matches!(ptrs.get(&w[3]), Some(Ptr::Copied { .. })) => body.push(w.clone()),
+                OP_ARRAY_LENGTH if w.len() == 5 && matches!(ptrs.get(&w[3]), Some(Ptr::Copied { .. })) => {
+                    let Ptr::Copied { ty, .. } = ptrs[&w[3]] else { unreachable!() };
+                    let mut array_length = w.clone();
+                    array_length[4] += self.leading_padding(ty);
+                    body.push(array_length);
+                },
                 OP_STORE if w.len() >= 3 && ptrs.contains_key(&w[1]) && !ptrs.contains_key(&w[2]) => {
                     if w.len() > 3 && w[3] != 0 && w[3] != 2 {
                         return None;
@@ -530,7 +647,7 @@ impl Lowering {
                 },
                 _ => {
                     // another use of a pointer followed here: not done
-                    if w[1..].iter().any(|id| ptrs.contains_key(id)) {
+                    if w.iter().enumerate().skip(1).any(|(i, id)| !literal(op, i) && ptrs.contains_key(id)) {
                         return None;
                     }
                     let mut w = w.clone();
@@ -565,10 +682,11 @@ impl Lowering {
             };
             state = match current {
                 Ptr::Copied { ty, class } => {
-                    emitted.push(index);
                     let t = self.types[&ty].clone();
                     if Lowering::op(&t) == OP_TYPE_STRUCT {
                         let m = self.constant_value(index)?;
+                        let leading = self.leading_padding(ty);
+                        emitted.push(if leading == 0 { index } else { self.constant(m + leading) });
                         let mt = *t.get(2 + m as usize)?;
                         if let Some(&bad) = self.bad_of.get(&(ty, m)) {
                             Some(Ptr::Member { bad, depth: 0, class })
@@ -580,16 +698,24 @@ impl Lowering {
                             None
                         }
                     }
-                    else if *self.copy_memo.get(&t[2]).unwrap_or(&false) {
-                        Some(Ptr::Copied { ty: t[2], class })
-                    }
                     else {
-                        None
+                        emitted.push(index);
+                        if self.padded_nested_array(ty) {
+                            emitted.push(self.constant(0));
+                        }
+                        if *self.copy_memo.get(&t[2]).unwrap_or(&false) {
+                            Some(Ptr::Copied { ty: t[2], class })
+                        } else {
+                            None
+                        }
                     }
                 },
                 Ptr::Member { bad, depth, class } => {
                     if depth < self.bads[bad].wrappers.len() {
                         emitted.push(index);
+                        if self.padded_nested_array(self.bads[bad].wrappers[depth]) {
+                            emitted.push(self.constant(0));
+                        }
                         Some(Ptr::Member { bad, depth: depth + 1, class })
                     }
                     else if self.bads[bad].row_major {
@@ -598,6 +724,7 @@ impl Lowering {
                     }
                     else {
                         emitted.push(index);
+                        if self.bads[bad].stored_vector != self.bads[bad].vector { emitted.push(self.constant(0)); }
                         Some(Ptr::Column { bad, class })
                     }
                 },
@@ -605,9 +732,10 @@ impl Lowering {
                     emitted.push(index);
                     None
                 },
-                Ptr::RowColumn { column, .. } => {
+                Ptr::RowColumn { bad, column, .. } => {
                     // an element: the row's component
                     emitted.push(index);
+                    if self.bads[bad].stored_vector != self.bads[bad].vector { emitted.push(self.constant(0)); }
                     emitted.push(column);
                     None
                 },
@@ -674,11 +802,15 @@ impl Lowering {
             },
             Ptr::RowColumn { bad, class, matrix, column } => {
                 let (float, rows) = (self.bads[bad].float, self.bads[bad].rows);
+                let wrapped = self.bads[bad].stored_vector != self.bads[bad].vector;
                 let p = self.pointer(class, float);
                 let mut components = Vec::new();
                 for r in 0..rows {
                     let (index, at, value) = (self.constant(r), self.fresh(), self.fresh());
-                    body.push(instruction(OP_ACCESS_CHAIN, &[p, at, matrix, index, column]));
+                    let mut operands = Vec::from([p, at, matrix, index]);
+                    if wrapped { operands.push(self.constant(0)); }
+                    operands.push(column);
+                    body.push(instruction(OP_ACCESS_CHAIN, &operands));
                     body.push(instruction(OP_LOAD, &[float, value, at]));
                     components.push(value);
                 }
@@ -708,11 +840,15 @@ impl Lowering {
             },
             Ptr::RowColumn { bad, class, matrix, column } => {
                 let (float, rows) = (self.bads[bad].float, self.bads[bad].rows);
+                let wrapped = self.bads[bad].stored_vector != self.bads[bad].vector;
                 let p = self.pointer(class, float);
                 for r in 0..rows {
                     let x = self.extract(float, object, r, body);
                     let (index, at) = (self.constant(r), self.fresh());
-                    body.push(instruction(OP_ACCESS_CHAIN, &[p, at, matrix, index, column]));
+                    let mut operands = Vec::from([p, at, matrix, index]);
+                    if wrapped { operands.push(self.constant(0)); }
+                    operands.push(column);
+                    body.push(instruction(OP_ACCESS_CHAIN, &operands));
                     body.push(instruction(OP_STORE, &[at, x]));
                 }
                 Some(())
@@ -738,7 +874,7 @@ impl Lowering {
         let structure = Lowering::op(&t) == OP_TYPE_STRUCT;
         for (k, mt) in parts {
             let part = self.extract(mt, object, k, body);
-            let index = self.constant(k);
+            let index = self.constant(k + if structure { self.leading_padding(value) } else { 0 });
             let at = self.fresh();
             if let Some(&b) = self.bad_of.get(&(value, k)).filter(|_| structure) {
                 let p = { let s = self.member_storage(b, 0); self.pointer(class, s) };
@@ -747,12 +883,12 @@ impl Lowering {
             }
             else if *self.copy_memo.get(&mt).unwrap_or(&false) {
                 let p = { let s = self.storage_of(mt); self.pointer(class, s) };
-                body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, index]));
+                self.element_address(p, at, pointer, value, index, body);
                 self.store_value(at, mt, class, part, body)?;
             }
             else {
                 let p = self.pointer(class, mt);
-                body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, index]));
+                self.element_address(p, at, pointer, value, index, body);
                 body.push(instruction(OP_STORE, &[at, part]));
             }
         }
@@ -769,7 +905,7 @@ impl Lowering {
             for i in 0..length {
                 let part = self.extract(element, object, i, body);
                 let (index, at) = (self.constant(i), self.fresh());
-                body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, index]));
+                self.element_address(p, at, pointer, bad.wrappers[depth], index, body);
                 self.store_member(at, b, depth + 1, class, part, body)?;
             }
             return Some(());
@@ -782,7 +918,10 @@ impl Lowering {
                 // (a row major one's element at its row's component)
                 let (vector, component) = if bad.row_major { (r, c) } else { (c, r) };
                 let (vi, ci, at) = (self.constant(vector), self.constant(component), self.fresh());
-                body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, vi, ci]));
+                let mut operands = Vec::from([p, at, pointer, vi]);
+                if bad.stored_vector != bad.vector { operands.push(self.constant(0)); }
+                operands.push(ci);
+                body.push(instruction(OP_ACCESS_CHAIN, &operands));
                 body.push(instruction(OP_STORE, &[at, x]));
             }
         }
@@ -797,7 +936,7 @@ impl Lowering {
             OP_TYPE_STRUCT => {
                 for (m, &mt) in t[2..].iter().enumerate() {
                     let m = m as u32;
-                    let index = self.constant(m);
+                    let index = self.constant(m + self.leading_padding(value));
                     let (at, part) = (self.fresh(), self.fresh());
                     if let Some(&b) = self.bad_of.get(&(value, m)) {
                         let p = { let s = self.member_storage(b, 0); self.pointer(class, s) };
@@ -823,9 +962,15 @@ impl Lowering {
                 for i in 0..length {
                     let index = self.constant(i);
                     let (at, part) = (self.fresh(), self.fresh());
-                    let p = { let s = self.storage_of(element); self.pointer(class, s) };
-                    body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, index]));
-                    self.load_value(at, element, class, element, part, body)?;
+                    if self.needs_copy(element) {
+                        let p = { let s = self.storage_of(element); self.pointer(class, s) };
+                        self.element_address(p, at, pointer, value, index, body);
+                        self.load_value(at, element, class, element, part, body)?;
+                    } else {
+                        let p = self.pointer(class, element);
+                        self.element_address(p, at, pointer, value, index, body);
+                        body.push(instruction(OP_LOAD, &[element, part, at]));
+                    }
                     parts.push(part);
                 }
             },
@@ -847,7 +992,7 @@ impl Lowering {
             for i in 0..length {
                 let index = self.constant(i);
                 let (at, part) = (self.fresh(), self.fresh());
-                body.push(instruction(OP_ACCESS_CHAIN, &[p, at, pointer, index]));
+                self.element_address(p, at, pointer, bad.wrappers[depth], index, body);
                 self.load_member(at, b, depth + 1, class, part, body)?;
                 parts.push(part);
             }
@@ -861,7 +1006,9 @@ impl Lowering {
         let mut vectors = Vec::new();
         for k in 0..bad.vectors {
             let v = self.fresh();
-            body.push(instruction(OP_COMPOSITE_EXTRACT, &[bad.vector, v, array, k]));
+            let mut operands = Vec::from([bad.vector, v, array, k]);
+            if bad.stored_vector != bad.vector { operands.push(0); }
+            body.push(instruction(OP_COMPOSITE_EXTRACT, &operands));
             vectors.push(v);
         }
         let mut columns = Vec::new();
@@ -1004,4 +1151,23 @@ pub fn lower(words: &[u32]) -> Vec<u32> {
         },
         None => words.to_vec(),
     }
+}
+
+/// A tightly packed three-component matrix axis has a 12-byte stride.
+/// An outer array can still have a perfectly aligned stride, so validating
+/// the outermost WGSL layout alone will not detect this mismatch.
+pub(super) fn packed_matrix(words: &[u32]) -> bool {
+    let mut at = 5;
+    while let Some(&header) = words.get(at) {
+        let len = (header >> 16) as usize;
+        if len == 0 || len > words.len() - at || header & 65535 == spirv::Op::Function as u32 {
+            break;
+        }
+        if len == 5 && header & 65535 == OP_MEMBER_DECORATE &&
+            words[at + 3] == DECORATION_MATRIX_STRIDE && words[at + 4] == 12 {
+            return true;
+        }
+        at += len;
+    }
+    false
 }

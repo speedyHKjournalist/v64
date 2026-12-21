@@ -1,0 +1,2 @@
+dEQP-VK.glsl.logical_copy.initialized_struct
+dEQP-VK.glsl.logical_copy.undefined_memory

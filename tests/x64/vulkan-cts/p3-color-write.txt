@@ -1,0 +1,3 @@
+dEQP-VK.shader_object.misc.state.pipeline.vert_frag.color_write.disabled
+dEQP-VK.shader_object.misc.state.pipeline.vert_frag.color_write.false
+dEQP-VK.shader_object.misc.state.pipeline.vert_frag.color_write.true

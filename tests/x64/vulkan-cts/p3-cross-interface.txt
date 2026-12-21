@@ -1,0 +1,8 @@
+dEQP-VK.spirv_assembly.instruction.graphics.cross_stage.interface_blocks.flat
+dEQP-VK.spirv_assembly.instruction.graphics.cross_stage.interface_blocks.no_perspective
+dEQP-VK.spirv_assembly.instruction.graphics.cross_stage.interface_blocks.relaxedprecision
+dEQP-VK.spirv_assembly.instruction.graphics.image_sampler.imageread.storage_image.optypeimage_mismatch.rgba8snorm.depth_property.non_depth.shader_frag
+dEQP-VK.spirv_assembly.instruction.graphics.image_sampler.imageread.storage_image.optypeimage_mismatch.rgba8snorm.depth_property.non_depth.shader_geom
+dEQP-VK.spirv_assembly.instruction.graphics.image_sampler.imageread.storage_image.optypeimage_mismatch.rgba8snorm.depth_property.non_depth.shader_tessc
+dEQP-VK.spirv_assembly.instruction.graphics.image_sampler.imageread.storage_image.optypeimage_mismatch.rgba8snorm.depth_property.non_depth.shader_tesse
+dEQP-VK.spirv_assembly.instruction.graphics.image_sampler.imageread.storage_image.optypeimage_mismatch.rgba8snorm.depth_property.non_depth.shader_vert

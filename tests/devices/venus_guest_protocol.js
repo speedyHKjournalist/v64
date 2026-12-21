@@ -4948,7 +4948,7 @@ function h_vkGetSemaphoreCounterValue_reply(r)
     a.ret = r.i32();
     if(r.u64())
     {
-        a.pValue = r.u64();
+        a.pValue = r.u64_exact();
     }
     else
     {

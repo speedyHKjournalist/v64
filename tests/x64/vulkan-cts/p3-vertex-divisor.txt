@@ -1,0 +1,16 @@
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw.zero.0
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw.zero.1
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw.zero.16
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw.zero.2
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed.zero.0
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed.zero.1
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed.zero.16
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed.zero.2
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed_indirect.zero.0
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed_indirect.zero.1
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed_indirect.zero.16
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indexed_indirect.zero.2
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indirect.zero.0
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indirect.zero.1
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indirect.zero.16
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.vertex_attribute_divisor.khr.static_pipeline.draw_indirect.zero.2

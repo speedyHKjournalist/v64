@@ -1,0 +1,65 @@
+OpCapability Shader
+OpCapability VulkanMemoryModel
+OpCapability VulkanMemoryModelDeviceScope
+OpMemoryModel Logical Vulkan
+OpEntryPoint Fragment %main "main" %position %color %payload %guards
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %position BuiltIn FragCoord
+OpDecorate %color Location 0
+OpDecorate %words ArrayStride 4
+OpDecorate %block Block
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %payload DescriptorSet 0
+OpDecorate %payload Binding 0
+OpDecorate %payload NonWritable
+OpDecorate %guards DescriptorSet 0
+OpDecorate %guards Binding 1
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%uvec4 = OpTypeVector %u32 4
+%fvec4 = OpTypeVector %f32 4
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%three = OpConstant %u32 3
+%five = OpConstant %u32 5
+%seven = OpConstant %u32 7
+%miss = OpConstant %u32 255
+%acquire = OpConstant %u32 16450
+%words = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %words
+%ptr_block = OpTypePointer StorageBuffer %block
+%ptr_word = OpTypePointer StorageBuffer %u32
+%ptr_pos = OpTypePointer Input %fvec4
+%ptr_color = OpTypePointer Output %uvec4
+%payload = OpVariable %ptr_block StorageBuffer
+%guards = OpVariable %ptr_block StorageBuffer
+%position = OpVariable %ptr_pos Input
+%color = OpVariable %ptr_color Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%coord = OpLoad %fvec4 %position
+%xf = OpCompositeExtract %f32 %coord 0
+%x = OpConvertFToU %u32 %xf
+%scaled = OpIMul %u32 %x %five
+%shifted = OpIAdd %u32 %scaled %three
+%source = OpBitwiseAnd %u32 %shifted %seven
+%guard_ptr = OpAccessChain %ptr_word %guards %zero %source
+%flag = OpAtomicLoad %u32 %guard_ptr %one %acquire
+%published = OpIEqual %bool %flag %one
+OpSelectionMerge %join None
+OpBranchConditional %published %read_payload %unpublished
+%read_payload = OpLabel
+%payload_ptr = OpAccessChain %ptr_word %payload %zero %source
+%value = OpLoad %u32 %payload_ptr NonPrivatePointer
+OpBranch %join
+%unpublished = OpLabel
+OpBranch %join
+%join = OpLabel
+%observed = OpPhi %u32 %value %read_payload %miss %unpublished
+%result = OpCompositeConstruct %uvec4 %observed %source %flag %miss
+OpStore %color %result
+OpReturn
+OpFunctionEnd

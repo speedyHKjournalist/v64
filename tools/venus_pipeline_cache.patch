@@ -1,0 +1,261 @@
+--- a/src/virtio/vulkan/vn_pipeline.h
++++ b/src/virtio/vulkan/vn_pipeline.h
+@@ -33,8 +33,16 @@
+                                VkPipelineLayout,
+                                VK_OBJECT_TYPE_PIPELINE_LAYOUT)
+ 
++struct vn_cached_pipeline {
++   struct vn_refcount refs;
++   VkPipeline original;
++   size_t size;
++   uint8_t key[];
++};
++
+ struct vn_pipeline_cache {
+    struct vn_object_base base;
++   _Atomic(struct vn_cached_pipeline *) first;
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(vn_pipeline_cache,
+                                base.vk,
+@@ -50,6 +58,7 @@
+ struct vn_pipeline {
+    struct vn_object_base base;
+    enum vn_pipeline_type type;
++   struct vn_cached_pipeline *cached;
+ 
+    /**
+     * The VkPipelineLayout provided directly (without linking) at pipeline
+--- a/src/virtio/vulkan/vn_pipeline.c
++++ b/src/virtio/vulkan/vn_pipeline.c
+@@ -422,7 +422,67 @@
+ }
+ 
+ /* pipeline cache commands */
++
++/* A single immutable hot entry. Compare the full Venus encoding, including
++ * object generations and pointed-to state, never guest pointer values.
++ * Each hit has a separate Vulkan handle but shares the renderer object.
++ */
++struct vn_pipeline_key {
++   size_t size;
++   uint8_t bytes[2048];
++};
++
++static bool
++vn_pipeline_cache_hit(struct vn_pipeline_cache *cache,
++                      const struct vn_pipeline_key *key, VkPipeline handle)
++{
++   struct vn_cached_pipeline *entry = atomic_load(&cache->first);
++   if (!entry || entry->size != key->size ||
++       memcmp(entry->key, key->bytes, key->size))
++      return false;
++
++   struct vn_pipeline *pipeline = vn_pipeline_from_handle(handle);
++   vn_refcount_inc(&entry->refs);
++   pipeline->cached = entry;
++   pipeline->base.id = vn_pipeline_from_handle(entry->original)->base.id;
++   return true;
++}
+ 
++static void
++vn_pipeline_cache_insert(struct vn_device *dev, struct vn_pipeline_cache *cache,
++                         const struct vn_pipeline_key *key, VkPipeline handle)
++{
++   if (atomic_load(&cache->first))
++      return;
++   struct vn_cached_pipeline *entry =
++      vk_alloc(&dev->base.vk.alloc, sizeof(*entry) + key->size,
++               VN_DEFAULT_ALIGN, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (!entry)
++      return;
++   entry->refs = VN_REFCOUNT_INIT(2);
++   entry->original = handle;
++   entry->size = key->size;
++   memcpy(entry->key, key->bytes, key->size);
++   struct vn_cached_pipeline *empty = NULL;
++   if (atomic_compare_exchange_strong(&cache->first, &empty, entry))
++      vn_pipeline_from_handle(handle)->cached = entry;
++   else
++      vk_free(&dev->base.vk.alloc, entry);
++}
++
++static void
++vn_cached_pipeline_unref(VkDevice device, struct vn_cached_pipeline *entry)
++{
++   if (!entry || !vn_refcount_dec(&entry->refs))
++      return;
++   struct vn_device *dev = vn_device_from_handle(device);
++   struct vn_pipeline *original = vn_pipeline_from_handle(entry->original);
++   vn_async_vkDestroyPipeline(dev->primary_ring, device, entry->original, NULL);
++   vn_object_base_fini(&original->base);
++   vk_free(&dev->base.vk.alloc, original);
++   vk_free(&dev->base.vk.alloc, entry);
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vn_CreatePipelineCache(VkDevice device,
+                        const VkPipelineCacheCreateInfo *pCreateInfo,
+@@ -439,6 +499,7 @@
+    if (!cache)
+       return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++   atomic_init(&cache->first, NULL);
+    vn_object_base_init(&cache->base, VK_OBJECT_TYPE_PIPELINE_CACHE,
+                        &dev->base);
+ 
+@@ -476,6 +537,7 @@
+    if (!cache)
+       return;
+ 
++   vn_cached_pipeline_unref(device, atomic_load(&cache->first));
+    vn_async_vkDestroyPipelineCache(dev->primary_ring, device, pipelineCache,
+                                    NULL);
+ 
+@@ -530,7 +592,10 @@
+       return VK_SUCCESS;
+    }
+ 
+-   if (*pDataSize <= sizeof(*header)) {
++   /* The renderer may have no serializable data. In that case the
++    * header alone is the complete cache returned by the size query.
++    */
++   if (*pDataSize < sizeof(*header)) {
+       *pDataSize = 0;
+       return VK_INCOMPLETE;
+    }
+@@ -1714,6 +1779,21 @@
+       return VK_SUCCESS;
+ 
+    memset(pPipelines, 0, sizeof(*pPipelines) * createInfoCount);
++
++   /* This renderer has no implicit cache. A first miss that ends the
++    * batch needs no handles or synchronous round trip to the host.
++    */
++   if (!pipelineCache && createInfoCount) {
++      const VkPipelineCreateFlags2 flags =
++         vn_pipeline_create_flags2(pCreateInfos[0].pNext, pCreateInfos[0].flags);
++      if ((flags & VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) &&
++          (createInfoCount == 1 ||
++           (flags & VK_PIPELINE_CREATE_2_EARLY_RETURN_ON_FAILURE_BIT))) {
++         vn_invalidate_pipeline_creation_feedback(
++            (const VkBaseInStructure *)pCreateInfos[0].pNext);
++         return VK_PIPELINE_COMPILE_REQUIRED;
++      }
++   }
+ 
+    if (!vn_create_pipeline_handles(dev, VN_PIPELINE_TYPE_GRAPHICS,
+                                    createInfoCount, pPipelines, alloc)) {
+@@ -1757,6 +1837,29 @@
+          (const VkBaseInStructure *)pCreateInfos[i].pNext);
+    }
+ 
++   struct vn_pipeline_cache *cache = vn_pipeline_cache_from_handle(pipelineCache);
++   struct vn_pipeline_key key;
++   key.size = 0;
++   if (cache && !pAllocator && createInfoCount == 1 &&
++       !pCreateInfos[0].pNext &&
++       !(pCreateInfos[0].flags & ~(VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT |
++                                  VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT))) {
++      VkGraphicsPipelineCreateInfo pipeline_info = pCreateInfos[0];
++      pipeline_info.flags = 0;
++      size_t size = vn_sizeof_VkGraphicsPipelineCreateInfo(&pipeline_info);
++      if (size && size <= sizeof(key.bytes)) {
++         memset(key.bytes, 0, size);
++         struct vn_cs_encoder enc = VN_CS_ENCODER_INITIALIZER_LOCAL(key.bytes, size);
++         vn_encode_VkGraphicsPipelineCreateInfo(&enc, &pipeline_info);
++         key.size = size;
++         if (vn_pipeline_cache_hit(cache, &key, pPipelines[0])) {
++            vk_free(alloc, fix_tmp);
++            STACK_ARRAY_FINISH(fix_descs);
++            return VK_SUCCESS;
++         }
++      }
++   }
++
+    struct vn_ring *target_ring = vn_get_target_ring(dev);
+    if (!target_ring) {
+       vk_free(alloc, fix_tmp);
+@@ -1785,6 +1888,8 @@
+ 
+    vk_free(alloc, fix_tmp);
+    STACK_ARRAY_FINISH(fix_descs);
++   if (result == VK_SUCCESS && key.size)
++      vn_pipeline_cache_insert(dev, cache, &key, pPipelines[0]);
+    return vn_result(dev->instance, result);
+ }
+ 
+@@ -1803,6 +1908,21 @@
+    VkResult result;
+ 
+    memset(pPipelines, 0, sizeof(*pPipelines) * createInfoCount);
++
++   /* This renderer has no implicit cache. A first miss that ends the
++    * batch needs no handles or synchronous round trip to the host.
++    */
++   if (!pipelineCache && createInfoCount) {
++      const VkPipelineCreateFlags2 flags =
++         vn_pipeline_create_flags2(pCreateInfos[0].pNext, pCreateInfos[0].flags);
++      if ((flags & VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) &&
++          (createInfoCount == 1 ||
++           (flags & VK_PIPELINE_CREATE_2_EARLY_RETURN_ON_FAILURE_BIT))) {
++         vn_invalidate_pipeline_creation_feedback(
++            (const VkBaseInStructure *)pCreateInfos[0].pNext);
++         return VK_PIPELINE_COMPILE_REQUIRED;
++      }
++   }
+ 
+    if (!vn_create_pipeline_handles(dev, VN_PIPELINE_TYPE_COMPUTE,
+                                    createInfoCount, pPipelines, alloc))
+@@ -1826,6 +1946,27 @@
+          (const VkBaseInStructure *)pCreateInfos[i].pNext);
+    }
+ 
++   struct vn_pipeline_cache *cache = vn_pipeline_cache_from_handle(pipelineCache);
++   struct vn_pipeline_key key;
++   key.size = 0;
++   if (cache && !pAllocator && createInfoCount == 1 &&
++       !pCreateInfos[0].pNext &&
++       !(pCreateInfos[0].flags & ~(VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT |
++                                  VK_PIPELINE_CREATE_EARLY_RETURN_ON_FAILURE_BIT))) {
++      VkComputePipelineCreateInfo pipeline_info = pCreateInfos[0];
++      pipeline_info.flags = 0;
++      size_t size = vn_sizeof_VkComputePipelineCreateInfo(&pipeline_info);
++      if (size && size <= sizeof(key.bytes)) {
++         memset(key.bytes, 0, size);
++         struct vn_cs_encoder enc = VN_CS_ENCODER_INITIALIZER_LOCAL(key.bytes, size);
++         vn_encode_VkComputePipelineCreateInfo(&enc, &pipeline_info);
++         key.size = size;
++         if (vn_pipeline_cache_hit(cache, &key, pPipelines[0])) {
++            return VK_SUCCESS;
++         }
++      }
++   }
++
+    struct vn_ring *target_ring = vn_get_target_ring(dev);
+    if (!target_ring) {
+       vn_destroy_pipeline_handles(dev, createInfoCount, pPipelines, alloc);
+@@ -1846,6 +1987,8 @@
+       result = VK_SUCCESS;
+    }
+ 
++   if (result == VK_SUCCESS && key.size)
++      vn_pipeline_cache_insert(dev, cache, &key, pPipelines[0]);
+    return vn_result(dev->instance, result);
+ }
+ 
+@@ -1866,7 +2009,14 @@
+       vn_pipeline_layout_unref(dev, pipeline->layout);
+    }
+ 
+-   vn_async_vkDestroyPipeline(dev->primary_ring, device, _pipeline, NULL);
++   if (pipeline->cached) {
++      const bool original = pipeline->cached->original == _pipeline;
++      vn_cached_pipeline_unref(device, pipeline->cached);
++      if (original)
++         return;
++   } else {
++      vn_async_vkDestroyPipeline(dev->primary_ring, device, _pipeline, NULL);
++   }
+ 
+    vn_object_base_fini(&pipeline->base);
+    vk_free(alloc, pipeline);

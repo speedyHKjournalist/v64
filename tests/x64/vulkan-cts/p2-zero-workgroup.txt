@@ -1,0 +1,8 @@
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.composites.0
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.composites.4
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.composites.10
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.types.bool
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.types.ivec4
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.types.f32mat3x3
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.shared_memory_blocks.workgroup_size_128
+dEQP-VK.compute.pipeline.zero_initialize_workgroup_memory.shared_memory_blocks.workgroup_size_2x8x8
