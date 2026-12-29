@@ -153,6 +153,40 @@ The following games and applications have been tested with the graphics proxy:
 - **Direct3D 8:** 3DMark 2001 SE, MapleStory v083.
 - **Direct3D 9:** 3DMark06, KartRider, Warcraft III, Grand Theft Auto: San Andreas, Need for Speed: Most Wanted (2005).
 
+### Direct3D 9 game checks on XP
+
+Use the sibling `retro-gaming-site` checkout with the current guest proxy,
+`windowsxp/windowsxp_multidisk_C_4G.img` and the selected `game/*.img`.
+The runner serves the disks read-only. Changes to the driver, app-local DLL,
+game settings and saves live in the VM's RAM overlay.
+
+```sh
+make build/libv86.js build/cpu-worker.js build/v86.wasm glbridge
+node tools/d3d_guest_review.mjs
+node tests/glbridge/d3d_game_browser_runner.mjs oblivion
+# Or run this separately for The Sands of Time
+node tests/glbridge/d3d_game_browser_runner.mjs sandoftime
+```
+
+Both checks wait for manual input via Chrome DevTools. The runner writes its
+local debugging endpoint to `build/d3d-review/game-<name>/control.json`.
+
+- **Oblivion** uses `D9WG_DISABLE_GHOSTING=1` to keep XP from covering the
+  fullscreen intro and taking focus. The test sets `bDoHighDynamicRange=0`
+  under `[BlurShaderHDR]` in the player's Oblivion.ini. The game's default
+  enables HDR while its 533-shader package lacks the HDR programs, leaving
+  only the HUD visible. Start a new game, create a character and check that
+  the prison cell is visible and responds to movement.
+- **Prince of Persia: The Sands of Time** requires `PrinceOfPersia.exe`.
+  Choose Yes at the unsupported adapter warning. Create a profile and start
+  a new game. Walk through the doorway and check movement in the courtyard.
+
+Call `captureD9WG()` on the test page once the playable scene is visible.
+It samples 32 presents, stops the VM and checks the back buffer. Menus and
+movies can also pass the pixel check, so verify the scene before capture.
+The resulting journal can take several GiB. Remove the generated game
+directory after reviewing the results.
+
 ## 7. Save and restore graphics state
 
 `save_state()` and `save_state_stream(write)` store the graphics checkpoint as
